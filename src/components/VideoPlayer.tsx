@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
+  ArrowLeft,
   Captions,
   ChevronRight,
   ExternalLink,
@@ -18,7 +19,6 @@ import {
   SkipForward,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import * as api from '../api/tauri';
 import { useApp, type PlaybackSession } from '../context/AppContext';
@@ -34,6 +34,7 @@ interface VideoPlayerProps {
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const RESIZE_MODES: ResizeMode[] = ['contain', 'cover', 'fill'];
+const HUD_IDLE_MS = 10_000;
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
@@ -109,6 +110,11 @@ export function VideoPlayer({
   onSessionChangeRef.current = onSessionChange;
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
+  const controlsHoveredRef = useRef(false);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const activeDrawerRef = useRef(activeDrawer);
+  activeDrawerRef.current = activeDrawer;
 
   useEffect(() => {
     triedIndicesRef.current = new Set([session.selectedLinkIndex]);
@@ -243,14 +249,41 @@ export function VideoPlayer({
     [session],
   );
 
-  const revealHud = useCallback(() => {
-    setHudVisible(true);
+  const scheduleHideHud = useCallback(() => {
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     hideTimerRef.current = window.setTimeout(() => {
+      if (
+        controlsHoveredRef.current ||
+        activeDrawerRef.current !== null ||
+        !playingRef.current
+      ) {
+        return;
+      }
       setHudVisible(false);
       setActiveDrawer(null);
-    }, 3200);
+    }, HUD_IDLE_MS);
   }, []);
+
+  const revealHud = useCallback(() => {
+    setHudVisible(true);
+    scheduleHideHud();
+  }, [scheduleHideHud]);
+
+  useEffect(() => {
+    revealHud();
+    return () => {
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    };
+  }, [revealHud]);
+
+  useEffect(() => {
+    if (playing && hudVisible) {
+      scheduleHideHud();
+    } else if (!playing) {
+      setHudVisible(true);
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    }
+  }, [playing, hudVisible, scheduleHideHud]);
 
   // Resolve local proxy URLs for stream & subtitles
   useEffect(() => {
@@ -712,11 +745,16 @@ export function VideoPlayer({
       ? 'object-fill'
       : 'object-contain';
 
+  const showHud = hudVisible || !playing || activeDrawer !== null;
+
   return (
     <div
       ref={containerRef}
+      onMouseEnter={revealHud}
       onMouseMove={revealHud}
-      className="fixed inset-0 z-[60] flex flex-col bg-black select-none"
+      className={`fixed inset-0 z-[60] flex flex-col bg-black select-none ${
+        showHud ? '' : 'cursor-none'
+      }`}
     >
       {/* Video Surface */}
       <div
@@ -845,17 +883,27 @@ export function VideoPlayer({
 
       {/* Top HUD */}
       <div
+        onMouseEnter={() => {
+          controlsHoveredRef.current = true;
+          revealHud();
+        }}
+        onMouseLeave={() => {
+          controlsHoveredRef.current = false;
+          scheduleHideHud();
+        }}
         className={`pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent px-6 py-4 transition-opacity duration-300 ${
-          hudVisible || !playing ? 'opacity-100' : 'opacity-0'
+          showHud ? 'opacity-100' : 'opacity-0'
         }`}
       >
         <div className="pointer-events-auto flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={handleClose}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-md hover:bg-white/20"
+            title="Back (Esc)"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-black/50 px-3.5 text-xs font-semibold text-white backdrop-blur-md transition-colors hover:bg-white/20"
           >
-            <X className="h-5 w-5" />
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back</span>
           </button>
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-white">
@@ -882,10 +930,16 @@ export function VideoPlayer({
 
       {/* Bottom HUD */}
       <div
+        onMouseEnter={() => {
+          controlsHoveredRef.current = true;
+          revealHud();
+        }}
+        onMouseLeave={() => {
+          controlsHoveredRef.current = false;
+          scheduleHideHud();
+        }}
         className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-6 pt-8 pb-5 transition-opacity duration-300 ${
-          hudVisible || !playing || activeDrawer
-            ? 'opacity-100'
-            : 'pointer-events-none opacity-0'
+          showHud ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
       >
         {/* Seek Bar */}

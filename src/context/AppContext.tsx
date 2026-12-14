@@ -70,6 +70,8 @@ export interface ToastMessage {
 interface AppContextValue {
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
+  canGoBack: boolean;
+  goBack: () => void;
   providers: ProviderInfo[];
   activeProvider: string;
   setActiveProvider: (name: string) => void;
@@ -112,15 +114,21 @@ function isWatchProgress(
   return 'positionSecs' in target;
 }
 
+interface NavHistoryEntry {
+  tab: NavTab;
+  media: SelectedMedia | null;
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [activeTab, setActiveTabState] = useState<NavTab>('home');
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [activeProvider, setActiveProvider] = useState<string>('');
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [library, setLibrary] = useState<LibraryItem[]>([]);
   const [watchHistory, setWatchHistory] = useState<WatchProgress[]>([]);
-  const [selectedMedia, setSelectedMedia] = useState<SelectedMedia | null>(null);
+  const [selectedMedia, setSelectedMediaState] = useState<SelectedMedia | null>(null);
+  const [history, setHistory] = useState<NavHistoryEntry[]>([]);
   const [resumeTarget, setResumeTarget] = useState<ResumeTarget | null>(null);
   const [activePlayback, setActivePlayback] = useState<PlaybackSession | null>(null);
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
@@ -130,6 +138,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const startupAppliedRef = useRef(false);
   const deepLinkPendingRef = useRef(false);
+  const activeTabRef = useRef<NavTab>('home');
+  activeTabRef.current = activeTab;
+  const selectedMediaRef = useRef<SelectedMedia | null>(null);
+  selectedMediaRef.current = selectedMedia;
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -238,9 +250,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const normalized = api.normalizeRepoUrl(url);
     if (!normalized) return;
     deepLinkPendingRef.current = true;
-    setSelectedMedia(null);
+    setSelectedMediaState(null);
     setPendingRepoPreviewUrl(normalized);
-    setActiveTab('extensions');
+    setActiveTabState('extensions');
   }, []);
 
   // Initial data load + deep link check
@@ -265,7 +277,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!startupAppliedRef.current) {
           startupAppliedRef.current = true;
           if (!deepLinkPendingRef.current && loaded.startupTab) {
-            setActiveTab(loaded.startupTab);
+            setActiveTabState(loaded.startupTab);
           }
         }
       })
@@ -317,16 +329,61 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [applyProviderList, openRepoPreview]);
 
+  const pushHistory = useCallback((entry: NavHistoryEntry) => {
+    setHistory((prev) => {
+      const top = prev[prev.length - 1];
+      if (
+        top &&
+        top.tab === entry.tab &&
+        top.media?.apiName === entry.media?.apiName &&
+        top.media?.url === entry.media?.url
+      ) {
+        return prev;
+      }
+      return [...prev.slice(-29), entry];
+    });
+  }, []);
+
+  const setActiveTab = useCallback(
+    (nextTab: NavTab) => {
+      const currentTab = activeTabRef.current;
+      const currentMedia = selectedMediaRef.current;
+      if (currentMedia !== null || nextTab !== currentTab) {
+        pushHistory({ tab: currentTab, media: currentMedia });
+      }
+      setSelectedMediaState(null);
+      setActiveTabState(nextTab);
+    },
+    [pushHistory],
+  );
+
+  const goBack = useCallback(() => {
+    setHistory((prev) => {
+      if (prev.length === 0) {
+        setSelectedMediaState(null);
+        return prev;
+      }
+      const target = prev[prev.length - 1];
+      setActiveTabState(target.tab);
+      setSelectedMediaState(target.media);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
   const openMediaDetails = useCallback(
     (apiName: string, url: string, preview?: SearchItem) => {
-      setSelectedMedia({ apiName, url, preview });
+      const currentMedia = selectedMediaRef.current;
+      if (currentMedia?.apiName !== apiName || currentMedia?.url !== url) {
+        pushHistory({ tab: activeTabRef.current, media: currentMedia });
+      }
+      setSelectedMediaState({ apiName, url, preview });
     },
-    [],
+    [pushHistory],
   );
 
   const closeMediaDetails = useCallback(() => {
-    setSelectedMedia(null);
-  }, []);
+    goBack();
+  }, [goBack]);
 
   const openResumeModal = useCallback((target: ResumeTarget | WatchProgress) => {
     if (isWatchProgress(target)) {
@@ -359,17 +416,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
     refreshWatchHistory();
   }, [refreshWatchHistory]);
 
-  const triggerGlobalSearch = useCallback((q: string) => {
-    setGlobalSearchQuery(q);
-    setSelectedMedia(null);
-    setActiveTab('search');
-  }, []);
+  const triggerGlobalSearch = useCallback(
+    (q: string) => {
+      const currentTab = activeTabRef.current;
+      const currentMedia = selectedMediaRef.current;
+      if (currentTab !== 'search' || currentMedia !== null) {
+        pushHistory({ tab: currentTab, media: currentMedia });
+      }
+      setGlobalSearchQuery(q);
+      setSelectedMediaState(null);
+      setActiveTabState('search');
+    },
+    [pushHistory],
+  );
 
   return (
     <AppContext.Provider
       value={{
         activeTab,
         setActiveTab,
+        canGoBack: history.length > 0 || selectedMedia !== null,
+        goBack,
         providers,
         activeProvider,
         setActiveProvider,

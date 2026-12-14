@@ -55,12 +55,37 @@ function AppShell() {
   const {
     activeTab,
     selectedMedia,
+    canGoBack,
+    goBack,
     resumeTarget,
     closeResumeModal,
     activePlayback,
     startPlayback,
     closePlayback,
   } = useApp();
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activePlayback) return;
+      if (e.altKey && e.key === 'ArrowLeft' && canGoBack) {
+        e.preventDefault();
+        goBack();
+      }
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      if (activePlayback) return;
+      if (e.button === 3 && canGoBack) {
+        e.preventDefault();
+        goBack();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [activePlayback, canGoBack, goBack]);
 
   const renderMainView = () => {
     if (selectedMedia) {

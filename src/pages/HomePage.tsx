@@ -17,6 +17,25 @@ import { useApp } from '../context/AppContext';
 import type { HomePageSection, SearchItem } from '../types/cloudstream';
 import { extractErrorMessage } from '../utils/format';
 
+function sectionPriority(name: string): number {
+  const n = name.trim().toLowerCase();
+  if (n === 'latest') return 0;
+  if (n.startsWith('latest') || n.includes('latest')) return 1;
+  if (n.includes('recent') || n.includes('new release')) return 2;
+  return 3;
+}
+
+function sortHomeSections(list: HomePageSection[]): HomePageSection[] {
+  return list
+    .map((section, idx) => ({ section, idx }))
+    .sort((a, b) => {
+      const diff =
+        sectionPriority(a.section.name) - sectionPriority(b.section.name);
+      return diff !== 0 ? diff : a.idx - b.idx;
+    })
+    .map((entry) => entry.section);
+}
+
 export function HomePage() {
   const {
     activeProvider,
@@ -60,7 +79,7 @@ export function HomePage() {
       try {
         const res = await api.getHomePage(providerName, pageNum);
         setSections((prev) => {
-          if (!append) return res.sections;
+          if (!append) return sortHomeSections(res.sections);
           const merged = [...prev];
           for (const incoming of res.sections) {
             const existingIdx = merged.findIndex(
@@ -75,7 +94,7 @@ export function HomePage() {
               merged.push(incoming);
             }
           }
-          return merged;
+          return sortHomeSections(merged);
         });
         setPage(pageNum);
         setHasNext(res.hasNext);

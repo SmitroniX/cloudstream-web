@@ -31,7 +31,6 @@ export function Sidebar() {
   const {
     activeTab,
     setActiveTab,
-    closeMediaDetails,
     selectedMedia,
     settings,
     watchHistory,
@@ -42,7 +41,6 @@ export function Sidebar() {
   const showContinue = settings.showContinueWatchingInSidebar && !compact;
 
   const handleNav = (id: NavTab) => {
-    if (selectedMedia) closeMediaDetails();
     setActiveTab(id);
   };
 

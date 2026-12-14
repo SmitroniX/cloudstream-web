@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   Check,
   ChevronDown,
@@ -19,6 +20,8 @@ export function TopBar() {
     setActiveProvider,
     runtimeStatus,
     setActiveTab,
+    canGoBack,
+    goBack,
     closeMediaDetails,
     globalSearchQuery,
     triggerGlobalSearch,
@@ -87,8 +90,20 @@ export function TopBar() {
 
   return (
     <header className="flex h-[70px] shrink-0 items-center justify-between gap-4 bg-[var(--bg-stage)] px-6">
-      {/* Left: Rounded Provider Selector Pill */}
-      <div ref={dropdownRef} className="relative shrink-0">
+      {/* Left: Back Button + Rounded Provider Selector Pill */}
+      <div className="flex shrink-0 items-center gap-2.5">
+        {canGoBack && (
+          <button
+            type="button"
+            onClick={goBack}
+            title="Back (Alt+Left)"
+            aria-label="Go back"
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        )}
+        <div ref={dropdownRef} className="relative shrink-0">
         <button
           type="button"
           onClick={() => setProviderMenuOpen((o) => !o)}
@@ -161,6 +176,7 @@ export function TopBar() {
             )}
           </div>
         )}
+        </div>
       </div>
 
       {/* Center: Wide Rounded Search Pill */}
