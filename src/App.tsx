@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Sidebar } from './components/Sidebar';
 import { StreamExtractorModal } from './components/StreamExtractorModal';
 import { TopBar } from './components/TopBar';
@@ -181,9 +182,11 @@ export function App() {
   }, []);
 
   return (
-    <AppProvider>
-      <AppShell />
-    </AppProvider>
+    <ErrorBoundary>
+      <AppProvider>
+        <AppShell />
+      </AppProvider>
+    </ErrorBoundary>
   );
 }
 

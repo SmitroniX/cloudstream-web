@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-    Builds CloudStream Desktop standalone Windows release (bundled JRE + fatJar + Tauri installer + portable folder).
+    Builds CloudStream Desktop as a true single-file standalone Windows executable
+    (frontend + compressed JRE + cs3-runtime-all.jar embedded inside the binary).
 #>
 [CmdletBinding()]
 param(
@@ -12,11 +13,15 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 $Cs3Dir = Join-Path $RootDir "cs3-runtime"
-$ResourcesDir = Join-Path $RootDir "src-tauri\resources"
-$JreDir = Join-Path $ResourcesDir "jre"
-$TargetJar = Join-Path $ResourcesDir "cs3-runtime-all.jar"
 $SourceJar = Join-Path $Cs3Dir "build\libs\cs3-runtime-all.jar"
-$PortableDir = Join-Path $RootDir "dist-portable\CloudStreamDesktop"
+$StageDir = Join-Path $RootDir "target\runtime-stage"
+$StageJreDir = Join-Path $StageDir "jre"
+$StageJar = Join-Path $StageDir "cs3-runtime-all.jar"
+$ResourcesDir = Join-Path $RootDir "src-tauri\resources"
+$EmbeddedZip = Join-Path $RootDir "src-tauri\embedded-runtime.zip"
+$PortableRoot = Join-Path $RootDir "dist-portable"
+$LegacyPortableDir = Join-Path $PortableRoot "CloudStreamDesktop"
+$PortableExe = Join-Path $PortableRoot "CloudStreamDesktop.exe"
 $ReleaseExe = Join-Path $RootDir "target\release\cloudstream-desktop.exe"
 
 function Find-Jlink {
@@ -65,6 +70,38 @@ function Find-Jlink {
     throw "Could not locate jlink.exe. Install a JDK (17+) or set JAVA_HOME."
 }
 
+function Stop-LockingReleaseProcess {
+    param([string]$BinaryPath)
+
+    if (-not (Test-Path $BinaryPath -PathType Leaf)) {
+        return
+    }
+
+    $resolved = (Resolve-Path $BinaryPath).Path
+    $isLocked = $false
+    try {
+        $stream = [System.IO.File]::Open($resolved, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $stream.Dispose()
+    } catch {
+        $isLocked = $true
+    }
+
+    if (-not $isLocked) {
+        return
+    }
+
+    $lockingProcs = Get-Process -Name "cloudstream-desktop" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and ($_.Path -ieq $resolved) }
+
+    if ($lockingProcs) {
+        Write-Warning "Stopping locked process using $resolved..."
+        $lockingProcs | Stop-Process -Force
+        Start-Sleep -Milliseconds 500
+    } else {
+        Write-Warning "$resolved appears locked by another process; build may fail if Cargo cannot overwrite it."
+    }
+}
+
 Write-Host "==> [1/6] Building cs3-runtime fatJar..." -ForegroundColor Cyan
 Push-Location $Cs3Dir
 try {
@@ -80,15 +117,14 @@ if (-not (Test-Path $SourceJar -PathType Leaf)) {
     throw "Expected fatJar at $SourceJar was not produced."
 }
 
-Write-Host "==> [2/6] Locating jlink.exe..." -ForegroundColor Cyan
+Write-Host "==> [2/6] Staging minimized JRE and cs3-runtime-all.jar in target\runtime-stage\..." -ForegroundColor Cyan
 $JlinkBin = Find-Jlink
 Write-Host "Using jlink: $JlinkBin"
 
-Write-Host "==> [3/6] Generating minimized JRE in src-tauri\resources\jre..." -ForegroundColor Cyan
-New-Item -ItemType Directory -Force -Path $ResourcesDir | Out-Null
-if (Test-Path $JreDir) {
-    Remove-Item -Recurse -Force $JreDir
+if (Test-Path $StageDir) {
+    Remove-Item -Recurse -Force $StageDir
 }
+New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
 $JlinkModules = @(
     "java.base",
@@ -108,15 +144,39 @@ $JlinkModules = @(
     --no-man-pages `
     --no-header-files `
     --compress=zip-6 `
-    --output $JreDir
+    --output $StageJreDir
 if ($LASTEXITCODE -ne 0) {
     throw "jlink failed with exit code $LASTEXITCODE"
 }
 
-Write-Host "==> [4/6] Staging cs3-runtime-all.jar into src-tauri\resources\..." -ForegroundColor Cyan
-Copy-Item -Force $SourceJar $TargetJar
+Copy-Item -Force $SourceJar $StageJar
 
-Write-Host "==> [5/6] Building frontend and Tauri release binary..." -ForegroundColor Cyan
+Write-Host "==> [3/6] Creating src-tauri\embedded-runtime.zip and cleaning stale loose resources..." -ForegroundColor Cyan
+$StaleJreDir = Join-Path $ResourcesDir "jre"
+$StaleJar = Join-Path $ResourcesDir "cs3-runtime-all.jar"
+if (Test-Path $StaleJreDir) {
+    Remove-Item -Recurse -Force $StaleJreDir
+}
+if (Test-Path $StaleJar) {
+    Remove-Item -Force $StaleJar
+}
+
+if (Test-Path $EmbeddedZip) {
+    Remove-Item -Force $EmbeddedZip
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory(
+    $StageDir,
+    $EmbeddedZip,
+    [System.IO.Compression.CompressionLevel]::Optimal,
+    $false
+)
+
+if (-not (Test-Path $EmbeddedZip -PathType Leaf)) {
+    throw "Expected embedded runtime archive at $EmbeddedZip was not created."
+}
+
+Write-Host "==> [4/6] Building frontend (npm run build)..." -ForegroundColor Cyan
 Push-Location $RootDir
 try {
     & npm run build
@@ -124,13 +184,16 @@ try {
         throw "npm run build failed with exit code $LASTEXITCODE"
     }
 
+    Write-Host "==> [5/6] Building standalone Tauri binary (--features custom-protocol,embed-runtime)..." -ForegroundColor Cyan
+    Stop-LockingReleaseProcess -BinaryPath $ReleaseExe
+
     $installerOk = $false
     if (-not $SkipInstaller) {
         Write-Host "Running Tauri bundle build (NSIS / MSI)..."
         $prevPref = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            & npx --yes @tauri-apps/cli@2 build --ignore-version-mismatches
+            & npx --yes @tauri-apps/cli@2 build --features "custom-protocol,embed-runtime" --ignore-version-mismatches
             if ($LASTEXITCODE -eq 0) {
                 $installerOk = $true
             } else {
@@ -142,10 +205,10 @@ try {
     }
 
     if (-not $installerOk -or -not (Test-Path $ReleaseExe -PathType Leaf)) {
-        Write-Host "Running fallback: cargo build --release -p cloudstream-desktop..." -ForegroundColor Yellow
-        & cargo build --release -p cloudstream-desktop
+        Write-Host "Running fallback: cargo build --release -p cloudstream-desktop --features `"custom-protocol,embed-runtime`"..." -ForegroundColor Yellow
+        & cargo build --release -p cloudstream-desktop --features "custom-protocol,embed-runtime"
         if ($LASTEXITCODE -ne 0) {
-            throw "cargo build --release -p cloudstream-desktop failed with exit code $LASTEXITCODE"
+            throw "cargo build --release -p cloudstream-desktop --features custom-protocol,embed-runtime failed with exit code $LASTEXITCODE"
         }
     }
 } finally {
@@ -156,23 +219,20 @@ if (-not (Test-Path $ReleaseExe -PathType Leaf)) {
     throw "Release binary not found at $ReleaseExe"
 }
 
-Write-Host "==> [6/6] Assembling portable release folder dist-portable\CloudStreamDesktop\..." -ForegroundColor Cyan
-if (Test-Path $PortableDir) {
-    Remove-Item -Recurse -Force $PortableDir
+Write-Host "==> [6/6] Packaging single-file portable executable dist-portable\CloudStreamDesktop.exe..." -ForegroundColor Cyan
+if (Test-Path $LegacyPortableDir) {
+    Remove-Item -Recurse -Force $LegacyPortableDir
 }
-$PortableResDir = Join-Path $PortableDir "resources"
-New-Item -ItemType Directory -Force -Path $PortableResDir | Out-Null
-
-Copy-Item -Force $ReleaseExe (Join-Path $PortableDir "cloudstream-desktop.exe")
-Copy-Item -Force $TargetJar (Join-Path $PortableResDir "cs3-runtime-all.jar")
-Copy-Item -Recurse -Force $JreDir (Join-Path $PortableResDir "jre")
+if (Test-Path $PortableExe) {
+    Remove-Item -Force $PortableExe
+}
+New-Item -ItemType Directory -Force -Path $PortableRoot | Out-Null
+Copy-Item -Force $ReleaseExe $PortableExe
 
 Write-Host ""
-Write-Host "=== Release Build Complete ===" -ForegroundColor Green
-Write-Host "Portable folder : $PortableDir"
-Write-Host "Portable exe    : $(Join-Path $PortableDir 'cloudstream-desktop.exe') ($((Get-Item (Join-Path $PortableDir 'cloudstream-desktop.exe')).Length) bytes)"
-Write-Host "Bundled JAR     : $(Join-Path $PortableResDir 'cs3-runtime-all.jar') ($((Get-Item (Join-Path $PortableResDir 'cs3-runtime-all.jar')).Length) bytes)"
-Write-Host "Bundled JRE     : $(Join-Path $PortableResDir 'jre\bin\java.exe')"
+Write-Host "=== Single-File Release Build Complete ===" -ForegroundColor Green
+Write-Host "Embedded ZIP    : $EmbeddedZip ($((Get-Item $EmbeddedZip).Length) bytes)"
+Write-Host "Portable EXE    : $PortableExe ($((Get-Item $PortableExe).Length) bytes)"
 
 $BundleDir = Join-Path $RootDir "target\release\bundle"
 if (Test-Path $BundleDir) {

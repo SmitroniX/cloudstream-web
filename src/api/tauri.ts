@@ -13,6 +13,7 @@ import {
   type ProviderInfo,
   type RepoPreview,
   type RepositoryConfig,
+  type RuntimeBootState,
   type RuntimeStatus,
   type SearchItem,
   type SitePlugin,
@@ -57,6 +58,13 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 // Runtime commands
+export async function getRuntimeBootState(): Promise<RuntimeBootState> {
+  if (!isTauriEnv()) {
+    return { phase: 'ready', message: 'Ready', percent: 100 };
+  }
+  return call<RuntimeBootState>('get_runtime_boot_state');
+}
+
 export async function getRuntimeStatus(): Promise<RuntimeStatus> {
   if (!isTauriEnv()) {
     return {

@@ -20,6 +20,7 @@ cs3-runtime/.gradle/
 # Bundled JRE & Portable Release Output
 src-tauri/resources/jre/
 src-tauri/resources/*.jar
+src-tauri/embedded-runtime.zip
 dist-portable/
 
 # OS / IDE / Logs

@@ -19,6 +19,7 @@ export function TopBar() {
     activeProvider,
     setActiveProvider,
     runtimeStatus,
+    runtimeBootState,
     setActiveTab,
     canGoBack,
     goBack,
@@ -86,6 +87,10 @@ export function TopBar() {
   };
 
   const isRunning = runtimeStatus?.running ?? false;
+  const isStarting =
+    !isRunning &&
+    runtimeBootState.phase !== 'ready' &&
+    runtimeBootState.phase !== 'error';
   const activeProvObj = providers.find((p) => p.name === activeProvider);
 
   return (
@@ -247,13 +252,16 @@ export function TopBar() {
             setActiveTab('extensions');
           }}
           title={
-            runtimeStatus?.lastError ??
-            'Extension Runtime Diagnostics & Updates'
+            isStarting
+              ? runtimeBootState.message
+              : runtimeStatus?.lastError
+              ? extractErrorMessage(runtimeStatus.lastError)
+              : 'Extension Runtime Diagnostics & Updates'
           }
           className="relative flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
         >
           <Bell className="h-4 w-4" />
-          {!isRunning && (
+          {!isRunning && !isStarting && (
             <span className="absolute right-2.5 top-2.5 h-2 w-2 rounded-full bg-[var(--accent-brand)]" />
           )}
         </button>
@@ -265,10 +273,13 @@ export function TopBar() {
             setActiveTab('extensions');
           }}
           title={
-            runtimeStatus?.lastError ??
-            (isRunning
+            isStarting
+              ? runtimeBootState.message
+              : runtimeStatus?.lastError
+              ? extractErrorMessage(runtimeStatus.lastError)
+              : isRunning
               ? `Java ${runtimeStatus?.javaVersion ?? ''} · ${runtimeStatus?.loadedPlugins ?? 0} plugins`
-              : 'JVM .cs3 Runtime Offline')
+              : 'Extension Runtime Offline'
           }
           className="flex h-10 items-center gap-2.5 rounded-full bg-[var(--bg-control)] px-3.5 text-xs transition-colors hover:bg-[var(--bg-control-hover)]"
         >
@@ -276,18 +287,24 @@ export function TopBar() {
             className={`h-2 w-2 rounded-full ${
               isRunning
                 ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]'
-                : 'bg-[var(--accent-brand)] shadow-[0_0_8px_rgba(245,184,46,0.7)]'
+                : isStarting
+                ? 'animate-pulse bg-[var(--accent-brand)] shadow-[0_0_8px_rgba(245,184,46,0.7)]'
+                : 'bg-red-400/90 shadow-[0_0_8px_rgba(248,113,113,0.65)]'
             }`}
           />
           <div className="hidden text-left leading-tight sm:block">
             <p className="text-[12px] font-semibold text-white">
               {isRunning
                 ? `${runtimeStatus?.providerCount ?? 0} Providers`
+                : isStarting
+                ? 'Starting...'
                 : 'Runtime Offline'}
             </p>
             <p className="text-[10px] font-medium text-[var(--accent-brand)]">
               {isRunning
                 ? `${runtimeStatus?.loadedPlugins ?? 0} plugins`
+                : isStarting
+                ? `${Math.round(runtimeBootState.percent)}% · Preparing`
                 : 'Open Extensions'}
             </p>
           </div>

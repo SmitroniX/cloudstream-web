@@ -38,7 +38,8 @@ jobs:
             curl \
             wget \
             file \
-            patchelf
+            patchelf \
+            zip
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -78,28 +79,39 @@ jobs:
         shell: pwsh
         run: .\gradlew.bat test fatJar
 
-      - name: Stage minimized JRE and runtime JAR (Linux)
+      - name: Stage minimized JRE and create embedded-runtime.zip (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          rm -rf src-tauri/resources/jre
-          mkdir -p src-tauri/resources
+          rm -rf target/runtime-stage src-tauri/resources/jre src-tauri/resources/cs3-runtime-all.jar src-tauri/embedded-runtime.zip
+          mkdir -p target/runtime-stage
           "$JAVA_HOME/bin/jlink" \
             --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported \
             --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
-            --output src-tauri/resources/jre
-          cp cs3-runtime/build/libs/cs3-runtime-all.jar src-tauri/resources/cs3-runtime-all.jar
+            --output target/runtime-stage/jre
+          cp cs3-runtime/build/libs/cs3-runtime-all.jar target/runtime-stage/cs3-runtime-all.jar
+          (cd target/runtime-stage && zip -qr -9 ../../src-tauri/embedded-runtime.zip .)
 
-      - name: Stage minimized JRE and runtime JAR (Windows)
+      - name: Stage minimized JRE and create embedded-runtime.zip (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
+          if (Test-Path target/runtime-stage) { Remove-Item -Recurse -Force target/runtime-stage }
           if (Test-Path src-tauri/resources/jre) { Remove-Item -Recurse -Force src-tauri/resources/jre }
-          New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
+          if (Test-Path src-tauri/resources/cs3-runtime-all.jar) { Remove-Item -Force src-tauri/resources/cs3-runtime-all.jar }
+          if (Test-Path src-tauri/embedded-runtime.zip) { Remove-Item -Force src-tauri/embedded-runtime.zip }
+          New-Item -ItemType Directory -Force -Path target/runtime-stage | Out-Null
           & "$env:JAVA_HOME\bin\jlink.exe" `
             --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported `
             --strip-debug --no-man-pages --no-header-files --compress=zip-6 `
-            --output src-tauri/resources/jre
-          Copy-Item -Force cs3-runtime/build/libs/cs3-runtime-all.jar src-tauri/resources/cs3-runtime-all.jar
+            --output target/runtime-stage/jre
+          Copy-Item -Force cs3-runtime/build/libs/cs3-runtime-all.jar target/runtime-stage/cs3-runtime-all.jar
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            (Resolve-Path target/runtime-stage).Path,
+            (Join-Path (Resolve-Path src-tauri).Path "embedded-runtime.zip"),
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $false
+          )
 
       - name: Install frontend dependencies and build UI
         run: |
@@ -115,27 +127,24 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tauriScript: npx --yes @tauri-apps/cli@2
-          args: --verbose --ignore-version-mismatches
+          args: --verbose --features custom-protocol,embed-runtime --ignore-version-mismatches
 
-      - name: Assemble portable release folder (Linux)
+      - name: Assemble single-file portable binary (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          rm -rf dist-portable/CloudStreamDesktop-linux
-          mkdir -p dist-portable/CloudStreamDesktop-linux/resources
-          cp target/release/cloudstream-desktop dist-portable/CloudStreamDesktop-linux/cloudstream-desktop
-          chmod +x dist-portable/CloudStreamDesktop-linux/cloudstream-desktop
-          cp src-tauri/resources/cs3-runtime-all.jar dist-portable/CloudStreamDesktop-linux/resources/cs3-runtime-all.jar
-          cp -a src-tauri/resources/jre dist-portable/CloudStreamDesktop-linux/resources/jre
+          rm -rf dist-portable/CloudStreamDesktop-linux dist-portable/CloudStreamDesktop
+          mkdir -p dist-portable
+          cp target/release/cloudstream-desktop dist-portable/CloudStreamDesktop
+          chmod +x dist-portable/CloudStreamDesktop
 
-      - name: Assemble portable release folder (Windows)
+      - name: Assemble single-file portable executable (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
           if (Test-Path dist-portable/CloudStreamDesktop) { Remove-Item -Recurse -Force dist-portable/CloudStreamDesktop }
-          New-Item -ItemType Directory -Force -Path dist-portable/CloudStreamDesktop/resources | Out-Null
-          Copy-Item -Force target/release/cloudstream-desktop.exe dist-portable/CloudStreamDesktop/cloudstream-desktop.exe
-          Copy-Item -Force src-tauri/resources/cs3-runtime-all.jar dist-portable/CloudStreamDesktop/resources/cs3-runtime-all.jar
-          Copy-Item -Recurse -Force src-tauri/resources/jre dist-portable/CloudStreamDesktop/resources/jre
+          if (Test-Path dist-portable/CloudStreamDesktop.exe) { Remove-Item -Force dist-portable/CloudStreamDesktop.exe }
+          New-Item -ItemType Directory -Force -Path dist-portable | Out-Null
+          Copy-Item -Force target/release/cloudstream-desktop.exe dist-portable/CloudStreamDesktop.exe
 
       - name: Upload bundle artifacts
         uses: actions/upload-artifact@v4

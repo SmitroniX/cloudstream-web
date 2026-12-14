@@ -378,6 +378,16 @@ Enum values:
 }
 ```
 
+### `RuntimeBootState`
+```json
+{
+  "phase": "starting",
+  "message": "Starting CloudStream runtime...",
+  "percent": 10
+}
+```
+`phase` values: `"extracting"` | `"starting"` | `"loading_plugins"` | `"ready"` | `"error"`.
+
 ### `StorageStats`
 ```json
 {
@@ -408,6 +418,7 @@ Enum values:
 ## 3. Tauri Command Signatures (`src-tauri` <-> `src/`)
 
 - `get_runtime_status() -> RuntimeStatus { running: bool, javaPath: Option<String>, javaVersion: Option<String>, jarPath: Option<String>, loadedPlugins: usize, providerCount: usize, lastError: Option<String> }`
+- `get_runtime_boot_state() -> RuntimeBootState`
 - `restart_runtime() -> RuntimeStatus`
 - `get_runtime_logs() -> Vec<String>`
 - `list_repos() -> Vec<RepositoryConfig>`
@@ -458,5 +469,6 @@ Enum values:
 
 ## 4. Tauri Events (`src-tauri` -> `src/`)
 
+- `"runtime-status"`: payload `RuntimeBootState` — emitted as the embedded JVM runtime extracts, boots, loads plugins, becomes ready, or encounters a startup error.
 - `"plugins-loaded"`: payload `Vec<ProviderInfo>` — emitted once startup plugin loading finishes (and on plugin install/toggle/uninstall/runtime restart) so `HomePage` auto-fetches without manual navigation.
 - `"deep-link-repo"`: payload `String` (normalized URL) — emitted when a `cloudstreamrepo://` URI arrives.

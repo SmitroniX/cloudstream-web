@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   ChevronLeft,
   ChevronRight,
@@ -8,6 +9,7 @@ import {
   Play,
   Puzzle,
   RefreshCw,
+  RotateCcw,
   Star,
 } from 'lucide-react';
 import * as api from '../api/tauri';
@@ -40,6 +42,7 @@ export function HomePage() {
   const {
     activeProvider,
     providers,
+    runtimeBootState,
     settings,
     library,
     toggleLibraryBookmark,
@@ -62,6 +65,7 @@ export function HomePage() {
   const [heroHovered, setHeroHovered] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [refreshingManual, setRefreshingManual] = useState(false);
+  const [retryingStartup, setRetryingStartup] = useState(false);
 
   const categoryScrollRef = useRef<HTMLDivElement>(null);
 
@@ -159,6 +163,19 @@ export function HomePage() {
     }
   };
 
+  const handleRetryStartup = async () => {
+    if (retryingStartup) return;
+    setRetryingStartup(true);
+    try {
+      await api.restartRuntime();
+      await refreshRuntimeAndProviders();
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    } finally {
+      setRetryingStartup(false);
+    }
+  };
+
   const handleHeroPlay = async (item: SearchItem) => {
     setHeroBusy(true);
     try {
@@ -215,19 +232,111 @@ export function HomePage() {
       : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6';
 
   if (providers.length === 0) {
+    const isBooting =
+      runtimeBootState.phase === 'extracting' ||
+      runtimeBootState.phase === 'starting' ||
+      runtimeBootState.phase === 'loading_plugins';
+
+    if (isBooting) {
+      const pct = Math.max(4, Math.min(100, Math.round(runtimeBootState.percent)));
+      return (
+        <div className="flex h-full items-center justify-center p-6">
+          <div className="w-full max-w-lg rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] p-8 text-center shadow-2xl">
+            <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
+              <svg viewBox="0 0 28 24" className="h-8 w-8 animate-pulse" fill="currentColor">
+                <rect x="2" y="2" width="11" height="20" rx="3.2" />
+                <circle cx="5.2" cy="6.2" r="1.1" fill="#14171C" />
+                <circle cx="5.2" cy="12" r="1.1" fill="#14171C" />
+                <circle cx="5.2" cy="17.8" r="1.1" fill="#14171C" />
+                <circle cx="9.8" cy="6.2" r="1.1" fill="#14171C" />
+                <circle cx="9.8" cy="17.8" r="1.1" fill="#14171C" />
+                <rect x="15" y="4.5" width="11" height="15" rx="3" opacity="0.92" />
+                <polygon points="18.8,9.2 23.2,12 18.8,14.8" fill="#14171C" />
+              </svg>
+            </div>
+
+            <h1 className="text-xl font-bold tracking-tight text-white">
+              Starting CloudStream
+            </h1>
+            <p className="mt-2 text-sm text-[var(--text-secondary)]">
+              {runtimeBootState.message || 'Preparing your streaming environment...'}
+            </p>
+
+            <div className="mt-6 space-y-2">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                <div
+                  className="h-full rounded-full bg-[var(--accent-brand)] transition-all duration-500 ease-out"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
+                <span>
+                  {runtimeBootState.phase === 'extracting'
+                    ? 'First-run setup takes just a moment...'
+                    : runtimeBootState.phase === 'loading_plugins'
+                    ? 'Loading installed extensions...'
+                    : 'Initializing runtime...'}
+                </span>
+                <span className="tabular-nums text-[var(--accent-brand)]">{pct}%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (runtimeBootState.phase === 'error') {
+      return (
+        <div className="flex h-full items-center justify-center p-6">
+          <div className="w-full max-w-lg rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] p-8 text-center shadow-2xl">
+            <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
+              <AlertTriangle className="h-7 w-7" />
+            </div>
+            <h1 className="text-xl font-bold tracking-tight text-white">
+              Startup Interrupted
+            </h1>
+            <p className="mt-2.5 text-sm leading-relaxed text-[var(--text-secondary)]">
+              {extractErrorMessage(runtimeBootState.message)} Your library and settings are safe.
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                disabled={retryingStartup}
+                onClick={handleRetryStartup}
+                className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-6 py-2.5 text-sm font-semibold text-[#14171C] shadow-lg transition-colors hover:bg-[var(--accent-brand-hover)] disabled:opacity-60"
+              >
+                {retryingStartup ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-4 w-4" />
+                )}
+                Retry Startup
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('extensions')}
+                className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-control)] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--bg-control-hover)]"
+              >
+                Open Diagnostics
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="flex h-full items-center justify-center p-6">
-        <div className="max-w-lg rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] p-8 text-center shadow-2xl">
+        <div className="w-full max-w-lg rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] p-8 text-center shadow-2xl">
           <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
             <Puzzle className="h-7 w-7" />
           </div>
-          <h1 className="text-xl font-bold text-white">
-            No CloudStream Extensions Loaded
+          <h1 className="text-xl font-bold tracking-tight text-white">
+            Welcome to CloudStream
           </h1>
           <p className="mt-2.5 text-sm leading-relaxed text-[var(--text-secondary)]">
-            Add a CloudStream repository (<code className="text-[var(--accent-brand)]">cloudstreamrepo://...</code> or{' '}
-            <code className="text-[var(--accent-brand)]">repo.json</code>) or import a local{' '}
-            <code className="text-[var(--accent-brand)]">.cs3</code> extension to start browsing movies, series, and anime.
+            Install your first streaming extensions to start browsing movies, series, and anime. A community repository is already pre-loaded for one-click setup.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
@@ -235,7 +344,7 @@ export function HomePage() {
               onClick={() => setActiveTab('extensions')}
               className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-6 py-2.5 text-sm font-semibold text-[#14171C] shadow-lg transition-colors hover:bg-[var(--accent-brand-hover)]"
             >
-              Open Extensions Manager
+              Install Extensions
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>

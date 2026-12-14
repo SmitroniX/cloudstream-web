@@ -341,6 +341,19 @@ export interface BackupBundle {
   settings: AppSettings;
 }
 
+export type RuntimeBootPhase =
+  | 'extracting'
+  | 'starting'
+  | 'loading_plugins'
+  | 'ready'
+  | 'error';
+
+export interface RuntimeBootState {
+  phase: RuntimeBootPhase;
+  message: string;
+  percent: number;
+}
+
 export interface RuntimeStatus {
   running: boolean;
   javaPath?: string | null;

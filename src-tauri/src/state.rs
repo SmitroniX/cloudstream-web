@@ -9,13 +9,26 @@ use cs_core::models::{AppSettings, InstalledPlugin, ProviderInfo, RepositoryConf
 use cs_core::paths::AppPaths;
 use cs_core::repo::{RepoManager, DEFAULT_RAGHAV_REPO_URL};
 use cs_proxy::ProxyServer;
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+use crate::runtime_extract::{self, ExtractedRuntime};
+
 const DEFAULT_HTTP_USER_AGENT: &str = "CloudStreamDesktop/0.1.0";
+
+/// Startup progress state exposed to the frontend via `get_runtime_boot_state`
+/// and `"runtime-status"` events.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeBootState {
+    pub phase: String,
+    pub message: String,
+    pub percent: u8,
+}
 
 /// Shared application state managed by Tauri.
 pub struct AppState {
@@ -30,6 +43,8 @@ pub struct AppState {
     pub last_runtime_error: RwLock<Option<String>>,
     pub mpv_ipc_task: Mutex<Option<JoinHandle<()>>>,
     pub pending_deep_link: std::sync::Mutex<Option<String>>,
+    pub boot_state: std::sync::Mutex<RuntimeBootState>,
+    pub extracted_runtime: std::sync::Mutex<Option<ExtractedRuntime>>,
 }
 
 impl AppState {
@@ -72,7 +87,7 @@ impl AppState {
             http_client.clone(),
         ));
 
-        let jar_path = resolve_jar_path(Some(app_handle));
+        let jar_path = resolve_jar_path(Some(app_handle), None);
 
         Ok(Self {
             app_handle: app_handle.clone(),
@@ -86,19 +101,113 @@ impl AppState {
             last_runtime_error: RwLock::new(None),
             mpv_ipc_task: Mutex::new(None),
             pending_deep_link: std::sync::Mutex::new(initial_deep_link),
+            boot_state: std::sync::Mutex::new(RuntimeBootState {
+                phase: "starting".to_string(),
+                message: "Preparing CloudStream runtime...".to_string(),
+                percent: 5,
+            }),
+            extracted_runtime: std::sync::Mutex::new(None),
         })
     }
 
-    /// Runs background startup tasks: default repository seeding, JVM sidecar boot + plugin
-    /// loading, `"plugins-loaded"` event emission, and pending deep-link notification.
-    pub async fn run_startup_tasks(&self) {
-        self.seed_default_repo_if_needed().await;
+    /// Updates the cached boot state and emits a `"runtime-status"` event to the frontend.
+    pub fn set_boot_state(&self, phase: &str, message: &str, percent: u8) {
+        let next = RuntimeBootState {
+            phase: phase.to_string(),
+            message: message.to_string(),
+            percent,
+        };
+        {
+            let mut guard = self
+                .boot_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = next.clone();
+        }
+        if let Err(err) = self.app_handle.emit("runtime-status", &next) {
+            warn!("Failed emitting runtime-status event: {err}");
+        }
+    }
 
-        if let Err(err) = self.start_or_restart_bridge(Some(&self.app_handle)).await {
-            warn!("JVM runtime could not start on boot (non-fatal): {err}");
-            let _ = self.emit_plugins_loaded().await;
+    /// Returns the most recent runtime boot state.
+    pub fn get_boot_state(&self) -> RuntimeBootState {
+        self.boot_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Ensures any embedded runtime archive is extracted once and cached in `self.extracted_runtime`.
+    async fn ensure_runtime_extracted(&self) -> anyhow::Result<Option<ExtractedRuntime>> {
+        if let Some(existing) = self
+            .extracted_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            return Ok(Some(existing));
         }
 
+        let data_dir = self.paths.data_dir.clone();
+        let app_handle = self.app_handle.clone();
+
+        let extracted = tokio::task::spawn_blocking(move || {
+            runtime_extract::ensure_embedded_runtime(&data_dir, |percent, message| {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.set_boot_state("extracting", message, percent);
+                }
+            })
+        })
+        .await??;
+
+        if let Some(ref ext) = extracted {
+            let mut guard = self
+                .extracted_runtime
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = Some(ext.clone());
+        }
+
+        Ok(extracted)
+    }
+
+    /// Runs background startup tasks: embedded runtime self-extraction, JVM sidecar boot,
+    /// default repository seeding, plugin loading, `"plugins-loaded"` event emission,
+    /// `"runtime-status"` updates, and pending deep-link notification.
+    pub async fn run_startup_tasks(&self) {
+        if let Err(err) = self.ensure_runtime_extracted().await {
+            let msg = format!("{err:#}");
+            error!("Failed to extract embedded CloudStream runtime: {msg}");
+            *self.last_runtime_error.write().await = Some(msg);
+            self.seed_default_repo_if_needed().await;
+            let _ = self.emit_plugins_loaded().await;
+            self.set_boot_state("error", &friendly_startup_error(&err), 0);
+            self.emit_pending_deep_link();
+            return;
+        }
+
+        self.set_boot_state("starting", "Starting extension runtime...", 85);
+
+        match self.start_bridge_only(Some(&self.app_handle)).await {
+            Ok(bridge) => {
+                self.set_boot_state("loading_plugins", "Loading installed extensions...", 92);
+                self.seed_default_repo_if_needed().await;
+                self.load_enabled_plugins(&bridge).await;
+                let _ = self.emit_plugins_loaded().await;
+                self.set_boot_state("ready", "Ready", 100);
+            }
+            Err(err) => {
+                warn!("JVM runtime could not start on boot (non-fatal): {err}");
+                self.seed_default_repo_if_needed().await;
+                let _ = self.emit_plugins_loaded().await;
+                self.set_boot_state("error", &friendly_startup_error(&err), 0);
+            }
+        }
+
+        self.emit_pending_deep_link();
+    }
+
+    fn emit_pending_deep_link(&self) {
         if let Ok(guard) = self.pending_deep_link.lock() {
             if let Some(url) = guard.as_ref() {
                 let _ = self.app_handle.emit("deep-link-repo", url.clone());
@@ -235,12 +344,11 @@ impl AppState {
         Ok(())
     }
 
-    /// Starts (or restarts) the JVM sidecar bridge, loads all enabled plugins from SQLite,
-    /// and emits `"plugins-loaded"`.
-    pub async fn start_or_restart_bridge(
+    /// Starts (or restarts) the JVM sidecar bridge process without loading plugins yet.
+    async fn start_bridge_only(
         &self,
         app_handle: Option<&AppHandle>,
-    ) -> anyhow::Result<RuntimeStatus> {
+    ) -> anyhow::Result<Arc<SidecarBridge>> {
         // Shut down existing bridge cleanly if present.
         let existing = { self.bridge.write().await.take() };
         if let Some(old_bridge) = existing {
@@ -250,7 +358,13 @@ impl AppState {
         }
 
         let effective_handle = app_handle.or(Some(&self.app_handle));
-        let jar_path = resolve_jar_path(effective_handle)
+        let extracted = self
+            .extracted_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+
+        let jar_path = resolve_jar_path(effective_handle, extracted.as_ref())
             .or_else(|| self.resolved_jar_path.try_read().ok().and_then(|g| g.clone()));
 
         {
@@ -267,7 +381,8 @@ impl AppState {
 
         let settings = self.db.get_settings().unwrap_or_default();
         let mut config = BridgeConfig::from_settings(&settings);
-        config.bundled_java_path = resolve_bundled_java_path(effective_handle);
+        config.bundled_java_path =
+            resolve_bundled_java_path(effective_handle, extracted.as_ref());
 
         match SidecarBridge::start_with_config(
             jar_path.clone(),
@@ -281,14 +396,41 @@ impl AppState {
                 let bridge = Arc::new(bridge);
                 *self.last_runtime_error.write().await = None;
                 *self.bridge.write().await = Some(Arc::clone(&bridge));
-
-                self.load_enabled_plugins(&bridge).await;
-                let _ = self.emit_plugins_loaded().await;
-                Ok(bridge.status().await)
+                Ok(bridge)
             }
             Err(err) => {
                 let msg = format!("{err:#}");
                 *self.last_runtime_error.write().await = Some(msg.clone());
+                Err(err)
+            }
+        }
+    }
+
+    /// Starts (or restarts) the JVM sidecar bridge, loads all enabled plugins from SQLite,
+    /// and emits `"plugins-loaded"`.
+    pub async fn start_or_restart_bridge(
+        &self,
+        app_handle: Option<&AppHandle>,
+    ) -> anyhow::Result<RuntimeStatus> {
+        if let Err(err) = self.ensure_runtime_extracted().await {
+            let msg = format!("{err:#}");
+            *self.last_runtime_error.write().await = Some(msg);
+            self.set_boot_state("error", &friendly_startup_error(&err), 0);
+            return Err(err);
+        }
+
+        self.set_boot_state("starting", "Starting extension runtime...", 85);
+
+        match self.start_bridge_only(app_handle).await {
+            Ok(bridge) => {
+                self.set_boot_state("loading_plugins", "Loading installed extensions...", 92);
+                self.load_enabled_plugins(&bridge).await;
+                let _ = self.emit_plugins_loaded().await;
+                self.set_boot_state("ready", "Ready", 100);
+                Ok(bridge.status().await)
+            }
+            Err(err) => {
+                self.set_boot_state("error", &friendly_startup_error(&err), 0);
                 Err(err)
             }
         }
@@ -428,9 +570,45 @@ fn fallback_raghav_repo() -> RepositoryConfig {
     }
 }
 
-/// Resolves `cs3-runtime-all.jar` across env override, Tauri bundled resource dir,
-/// executable-adjacent paths, and local dev workspace build outputs.
-pub fn resolve_jar_path(app_handle: Option<&AppHandle>) -> Option<PathBuf> {
+fn friendly_startup_error(err: &anyhow::Error) -> String {
+    let raw = format!("{err:#}").to_ascii_lowercase();
+    if raw.contains("cs3-runtime-all.jar") && raw.contains("not found") {
+        return "The extension runtime package could not be located.".to_string();
+    }
+    if raw.contains("java") && (raw.contains("not found") || raw.contains("does not exist")) {
+        return "Could not find a Java runtime to run extensions. Check Settings or reinstall the app."
+            .to_string();
+    }
+    if raw.contains("timed out") || raw.contains("timeout") {
+        return "The extension runtime took too long to start. Try restarting it.".to_string();
+    }
+    if raw.contains("permission")
+        || raw.contains("access is denied")
+        || raw.contains("space")
+        || raw.contains("embedded runtime")
+    {
+        return "Could not prepare the extension runtime on disk. Check folder permissions and free space."
+            .to_string();
+    }
+    "The extension runtime could not start. Open Diagnostics for technical details.".to_string()
+}
+
+/// Resolves `cs3-runtime-all.jar` across extracted embedded runtime, env override,
+/// executable-adjacent paths, Tauri bundled resource dir, and local dev workspace build outputs.
+pub fn resolve_jar_path(
+    app_handle: Option<&AppHandle>,
+    extracted: Option<&ExtractedRuntime>,
+) -> Option<PathBuf> {
+    if let Some(ext) = extracted {
+        if ext.jar_path.is_file() {
+            return ext
+                .jar_path
+                .canonicalize()
+                .ok()
+                .or_else(|| Some(ext.jar_path.clone()));
+        }
+    }
+
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     if let Ok(env_path) = std::env::var("CS3_RUNTIME_JAR") {
@@ -440,19 +618,19 @@ pub fn resolve_jar_path(app_handle: Option<&AppHandle>) -> Option<PathBuf> {
         }
     }
 
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join("resources").join("cs3-runtime-all.jar"));
+            candidates.push(exe_dir.join("cs3-runtime-all.jar"));
+        }
+    }
+
     if let Some(handle) = app_handle {
         if let Ok(res_dir) = handle.path().resource_dir() {
             candidates.push(res_dir.join("resources").join("cs3-runtime-all.jar"));
             candidates.push(res_dir.join("cs3-runtime-all.jar"));
             candidates.push(res_dir.join("_up_").join("cs3-runtime").join("build").join("libs").join("cs3-runtime-all.jar"));
             candidates.push(res_dir.join("cs3-runtime").join("build").join("libs").join("cs3-runtime-all.jar"));
-        }
-    }
-
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            candidates.push(exe_dir.join("cs3-runtime-all.jar"));
-            candidates.push(exe_dir.join("resources").join("cs3-runtime-all.jar"));
         }
     }
 
@@ -477,9 +655,22 @@ pub fn resolve_jar_path(app_handle: Option<&AppHandle>) -> Option<PathBuf> {
     None
 }
 
-/// Resolves the bundled JRE `java` executable from Tauri's `resource_dir` or executable-adjacent
-/// `resources/jre` / `jre` directories.
-pub fn resolve_bundled_java_path(app_handle: Option<&AppHandle>) -> Option<PathBuf> {
+/// Resolves the bundled JRE `java` executable from the extracted embedded runtime,
+/// executable-adjacent `resources/jre` / `jre` directories, or Tauri's `resource_dir`.
+pub fn resolve_bundled_java_path(
+    app_handle: Option<&AppHandle>,
+    extracted: Option<&ExtractedRuntime>,
+) -> Option<PathBuf> {
+    if let Some(ext) = extracted {
+        if ext.java_path.is_file() {
+            return ext
+                .java_path
+                .canonicalize()
+                .ok()
+                .or_else(|| Some(ext.java_path.clone()));
+        }
+    }
+
     let mut candidates: Vec<PathBuf> = Vec::new();
     let bin_names: &[&str] = if cfg!(windows) {
         &["java.exe", "java"]
@@ -487,20 +678,20 @@ pub fn resolve_bundled_java_path(app_handle: Option<&AppHandle>) -> Option<PathB
         &["java"]
     };
 
-    if let Some(handle) = app_handle {
-        if let Ok(res_dir) = handle.path().resource_dir() {
-            for bin in bin_names {
-                candidates.push(res_dir.join("resources").join("jre").join("bin").join(bin));
-                candidates.push(res_dir.join("jre").join("bin").join(bin));
-            }
-        }
-    }
-
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             for bin in bin_names {
                 candidates.push(exe_dir.join("resources").join("jre").join("bin").join(bin));
                 candidates.push(exe_dir.join("jre").join("bin").join(bin));
+            }
+        }
+    }
+
+    if let Some(handle) = app_handle {
+        if let Ok(res_dir) = handle.path().resource_dir() {
+            for bin in bin_names {
+                candidates.push(res_dir.join("resources").join("jre").join("bin").join(bin));
+                candidates.push(res_dir.join("jre").join("bin").join(bin));
             }
         }
     }

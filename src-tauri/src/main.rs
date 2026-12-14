@@ -1,7 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(all(not(debug_assertions), not(feature = "custom-protocol")))]
+compile_error!("Release builds must enable --features custom-protocol so the UI is embedded.");
+
 mod commands;
 mod player;
+mod runtime_extract;
 mod state;
 
 use state::AppState;
@@ -53,6 +57,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::get_runtime_boot_state,
             commands::get_runtime_status,
             commands::restart_runtime,
             commands::get_runtime_logs,

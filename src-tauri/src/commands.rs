@@ -15,7 +15,7 @@ use tokio::task::JoinSet;
 use tracing::warn;
 
 use crate::player;
-use crate::state::AppState;
+use crate::state::{AppState, RuntimeBootState};
 
 fn err_str(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
@@ -27,6 +27,11 @@ fn resolve_download_dir(settings: &AppSettings, default_dir: &Path) -> PathBuf {
     } else {
         PathBuf::from(settings.download_dir.trim())
     }
+}
+
+#[tauri::command]
+pub fn get_runtime_boot_state(state: State<'_, AppState>) -> RuntimeBootState {
+    state.get_boot_state()
 }
 
 #[tauri::command]

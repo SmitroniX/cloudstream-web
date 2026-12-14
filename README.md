@@ -89,15 +89,15 @@ npm run dev
 cargo run -p cloudstream-desktop
 ```
 
-### 4. Build Standalone Release Installers & Portable Bundles (Bundled JRE)
-Use the release packaging scripts to build `cs3-runtime-all.jar`, generate a minimized `jlink` JRE in `src-tauri/resources/jre/`, compile the release app (with DevTools stripped), and produce both platform installers (`target/release/bundle/`) and a ready-to-run portable folder (`dist-portable/`). End users running the packaged release do **not** need Java installed separately.
+### 4. Build Standalone Single-File Release & Installers (Embedded JRE)
+Use the release packaging scripts to build `cs3-runtime-all.jar`, stage a minimized `jlink` JRE + `cs3-runtime-all.jar` into `src-tauri/embedded-runtime.zip`, build the production frontend (`dist/`), and compile the Tauri release binary with `--features "custom-protocol,embed-runtime"` (DevTools stripped). Both the frontend and compressed JVM runtime are compiled directly inside the executable—no sibling `resources/` folder and no system Java installation required. On first launch, the embedded runtime self-extracts once into `<data_dir>/runtime/<hash>/`.
 
 **Windows (PowerShell):**
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1
 ```
 Produces:
-- Portable folder: `dist-portable/CloudStreamDesktop/cloudstream-desktop.exe` (with `resources/jre/` and `resources/cs3-runtime-all.jar`)
+- Single standalone executable: `dist-portable/CloudStreamDesktop.exe`
 - Installers (when NSIS/WiX are available): `target/release/bundle/nsis/*.exe` and `target/release/bundle/msi/*.msi`
 
 **Linux:**
@@ -106,10 +106,10 @@ chmod +x scripts/build-release.sh
 ./scripts/build-release.sh
 ```
 Produces:
-- Portable folder: `dist-portable/CloudStreamDesktop-linux/cloudstream-desktop` (with `resources/jre/` and `resources/cs3-runtime-all.jar`)
+- Single standalone binary: `dist-portable/CloudStreamDesktop`
 - Packages: `target/release/bundle/deb/*.deb` and `target/release/bundle/appimage/*.AppImage`
 
-> **Java Discovery Priority:** At runtime, CloudStream Desktop checks (1) explicit **Settings → Java Path**, (2) bundled JRE in Tauri `resource_dir`, (3) executable-adjacent `resources/jre/` or `jre/`, (4) `JAVA_HOME`, and (5) `PATH` / standard system JDK directories.
+> **Java Discovery Priority:** At runtime, CloudStream Desktop checks (1) explicit **Settings → Java Path**, (2) self-extracted embedded JRE (`<data_dir>/runtime/<hash>/jre`), (3) executable-adjacent `resources/jre/` or `jre/`, (4) `JAVA_HOME`, and (5) `PATH` / standard system JDK directories.
 
 ---
 

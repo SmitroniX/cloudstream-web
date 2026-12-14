@@ -16,6 +16,7 @@ import {
   type LibraryItem,
   type NavTab,
   type ProviderInfo,
+  type RuntimeBootState,
   type RuntimeStatus,
   type SearchItem,
   type StreamLink,
@@ -76,6 +77,7 @@ interface AppContextValue {
   activeProvider: string;
   setActiveProvider: (name: string) => void;
   runtimeStatus: RuntimeStatus | null;
+  runtimeBootState: RuntimeBootState;
   settings: AppSettings;
   updateSettings: (next: AppSettings) => Promise<void>;
   library: LibraryItem[];
@@ -124,6 +126,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [activeProvider, setActiveProvider] = useState<string>('');
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
+  const [runtimeBootState, setRuntimeBootState] = useState<RuntimeBootState>({
+    phase: 'starting',
+    message: 'Starting CloudStream runtime...',
+    percent: 10,
+  });
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [library, setLibrary] = useState<LibraryItem[]>([]);
   const [watchHistory, setWatchHistory] = useState<WatchProgress[]>([]);
@@ -138,6 +145,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const startupAppliedRef = useRef(false);
   const deepLinkPendingRef = useRef(false);
+  const bootVersionRef = useRef(0);
   const activeTabRef = useRef<NavTab>('home');
   activeTabRef.current = activeTab;
   const selectedMediaRef = useRef<SelectedMedia | null>(null);
@@ -170,13 +178,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshRuntimeAndProviders = useCallback(async () => {
+    const versionAtCall = bootVersionRef.current;
     try {
-      const [status, provs] = await Promise.all([
+      const [status, provs, boot] = await Promise.all([
         api.getRuntimeStatus(),
         api.listProviders(),
+        api.getRuntimeBootState().catch(() => null),
       ]);
       setRuntimeStatus(status);
       applyProviderList(provs);
+      if (status.running) {
+        bootVersionRef.current += 1;
+        setRuntimeBootState({ phase: 'ready', message: 'Ready', percent: 100 });
+      } else if (boot && bootVersionRef.current === versionAtCall) {
+        setRuntimeBootState(boot);
+      }
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     }
@@ -284,17 +300,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
       .catch(() => {});
   }, [openRepoPreview, refreshLibrary, refreshRuntimeAndProviders, refreshWatchHistory]);
 
-  // Listen to Tauri events ("plugins-loaded" and "deep-link-repo")
+  // Listen to Tauri events ("runtime-status", "plugins-loaded", and "deep-link-repo")
   useEffect(() => {
     if (!api.isTauriEnv()) return;
 
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
+    listen<RuntimeBootState>('runtime-status', (event) => {
+      if (disposed) return;
+      const payload = event.payload;
+      if (payload && typeof payload.phase === 'string') {
+        bootVersionRef.current += 1;
+        setRuntimeBootState({
+          phase: payload.phase,
+          message: payload.message || 'Starting CloudStream runtime...',
+          percent:
+            typeof payload.percent === 'number'
+              ? Math.max(0, Math.min(100, payload.percent))
+              : 0,
+        });
+      }
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unlisteners.push(unlisten);
+      })
+      .catch(() => {});
+
     listen<ProviderInfo[]>('plugins-loaded', (event) => {
       if (disposed) return;
       const provs = Array.isArray(event.payload) ? event.payload : [];
       applyProviderList(provs);
+      bootVersionRef.current += 1;
+      setRuntimeBootState({ phase: 'ready', message: 'Ready', percent: 100 });
       api
         .getRuntimeStatus()
         .then((status) => {
@@ -441,6 +480,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         activeProvider,
         setActiveProvider,
         runtimeStatus,
+        runtimeBootState,
         settings,
         updateSettings,
         library,
