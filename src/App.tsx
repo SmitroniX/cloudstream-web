@@ -1,0 +1,119 @@
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { Sidebar } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { VideoPlayer } from './components/VideoPlayer';
+import { AppProvider, useApp } from './context/AppContext';
+import { DetailsPage } from './pages/DetailsPage';
+import { DownloadsPage } from './pages/DownloadsPage';
+import { ExtensionsPage } from './pages/ExtensionsPage';
+import { HomePage } from './pages/HomePage';
+import { LibraryPage } from './pages/LibraryPage';
+import { SearchPage } from './pages/SearchPage';
+import { SettingsPage } from './pages/SettingsPage';
+
+function ToastOverlay() {
+  const { toasts, dismissToast } = useApp();
+  if (toasts.length === 0) return null;
+
+  return (
+    <div className="pointer-events-none fixed right-5 bottom-5 z-50 flex flex-col gap-2 max-w-sm">
+      {toasts.map((t) => (
+        <div
+          key={t.id}
+          className={`pointer-events-auto flex items-center gap-2.5 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-2xl backdrop-blur-md ${
+            t.tone === 'error'
+              ? 'border-red-500/30 bg-[#1B1014]/95 text-red-200'
+              : t.tone === 'success'
+              ? 'border-emerald-500/30 bg-[#0E1A16]/95 text-emerald-200'
+              : 'border-white/10 bg-[#11141D]/95 text-slate-200'
+          }`}
+        >
+          {t.tone === 'error' ? (
+            <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+          ) : t.tone === 'success' ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          ) : (
+            <Info className="h-4 w-4 shrink-0 text-blue-400" />
+          )}
+          <span className="flex-1">{t.message}</span>
+          <button
+            type="button"
+            onClick={() => dismissToast(t.id)}
+            className="rounded p-0.5 opacity-60 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AppShell() {
+  const {
+    activeTab,
+    selectedMedia,
+    activePlayback,
+    startPlayback,
+    closePlayback,
+  } = useApp();
+
+  const renderMainView = () => {
+    if (selectedMedia) {
+      return (
+        <DetailsPage
+          key={`${selectedMedia.apiName}::${selectedMedia.url}`}
+          apiName={selectedMedia.apiName}
+          url={selectedMedia.url}
+        />
+      );
+    }
+
+    switch (activeTab) {
+      case 'home':
+        return <HomePage />;
+      case 'search':
+        return <SearchPage />;
+      case 'library':
+        return <LibraryPage />;
+      case 'extensions':
+        return <ExtensionsPage />;
+      case 'downloads':
+        return <DownloadsPage />;
+      case 'settings':
+        return <SettingsPage />;
+    }
+  };
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-[#090B10] text-slate-100">
+      <Sidebar />
+      <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
+        <TopBar />
+        <main className="flex-1 min-h-0 overflow-hidden bg-[#090B10]">
+          {renderMainView()}
+        </main>
+      </div>
+
+      {activePlayback && (
+        <VideoPlayer
+          session={activePlayback}
+          onClose={closePlayback}
+          onSessionChange={startPlayback}
+        />
+      )}
+
+      <ToastOverlay />
+    </div>
+  );
+}
+
+export function App() {
+  return (
+    <AppProvider>
+      <AppShell />
+    </AppProvider>
+  );
+}
+
+export default App;

@@ -1,0 +1,355 @@
+use cs_proxy::m3u8::rewrite_m3u8;
+use cs_proxy::subtitle::to_webvtt;
+use cs_proxy::ProxyServer;
+use reqwest::header::RANGE;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use url::Url;
+
+#[test]
+fn test_rewrite_m3u8_master_and_media_with_keys() {
+    let master = "\
+#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"English\",URI=\"audio/en.m3u8\"
+#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=100000,URI=\"iframe/index.m3u8\"
+#EXT-X-STREAM-INF:BANDWIDTH=1280000,RESOLUTION=1280x720
+720p/playlist.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2560000,RESOLUTION=1920x1080
+https://other.cdn.test/1080p/index
+";
+    let base = Url::parse("https://cdn.example.com/videos/123/master.m3u8").unwrap();
+    let rewritten_master = rewrite_m3u8(master, &base, "http://127.0.0.1:4567", "sess-1");
+
+    assert!(rewritten_master.contains("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"English\",URI=\"http://127.0.0.1:4567/stream/sess-1/playlist?u="));
+    assert!(rewritten_master.contains("#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=100000,URI=\"http://127.0.0.1:4567/stream/sess-1/playlist?u="));
+    // Both variant playlists (even the one without .m3u8 extension) route to /playlist
+    let playlist_lines: Vec<&str> = rewritten_master
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .collect();
+    assert_eq!(playlist_lines.len(), 2);
+    assert!(playlist_lines[0].starts_with("http://127.0.0.1:4567/stream/sess-1/playlist?u="));
+    assert!(playlist_lines[1].starts_with("http://127.0.0.1:4567/stream/sess-1/playlist?u="));
+
+    let media = "\
+#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-KEY:METHOD=AES-128,URI=\"keys/enc.key\",IV=0x01
+#EXT-X-MAP:URI=\"init.mp4\"
+#EXTINF:6.0,
+seg_0001.ts
+#EXTINF:6.0,
+https://seg.cdn.test/seg_0002.ts?token=abc
+#EXT-X-ENDLIST
+";
+    let media_base = Url::parse("https://cdn.example.com/videos/123/720p/playlist.m3u8").unwrap();
+    let rewritten_media = rewrite_m3u8(media, &media_base, "http://127.0.0.1:4567", "sess-1");
+
+    assert!(rewritten_media.contains("#EXT-X-KEY:METHOD=AES-128,URI=\"http://127.0.0.1:4567/stream/sess-1/segment?u="));
+    assert!(rewritten_media.contains("#EXT-X-MAP:URI=\"http://127.0.0.1:4567/stream/sess-1/segment?u="));
+    let seg_lines: Vec<&str> = rewritten_media
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .collect();
+    assert_eq!(seg_lines.len(), 2);
+    assert!(seg_lines[0].starts_with("http://127.0.0.1:4567/stream/sess-1/segment?u="));
+    assert!(seg_lines[1].starts_with("http://127.0.0.1:4567/stream/sess-1/segment?u="));
+}
+
+#[test]
+fn test_subtitle_srt_ass_vtt_and_encodings() {
+    // SRT -> WebVTT
+    let srt = b"1\r\n00:00:01,500 --> 00:00:04,250\r\nHello world!\r\n\r\n2\r\n00:00:05,000 --> 00:00:07,000\r\nSecond line\r\n";
+    let vtt = to_webvtt(srt);
+    assert!(vtt.starts_with("WEBVTT\n\n"));
+    assert!(vtt.contains("00:00:01.500 --> 00:00:04.250"));
+    assert!(vtt.contains("Hello world!"));
+    assert!(!vtt.contains("\n1\n"));
+    assert!(!vtt.contains("\n2\n"));
+
+    // ASS -> WebVTT
+    let ass = b"[Script Info]\nTitle: Demo\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:01:02.05,0:01:05.50,Default,,0,0,0,,{\\i1}Hello, world!{\\i0}\\NLine 2\n";
+    let ass_vtt = to_webvtt(ass);
+    assert!(ass_vtt.starts_with("WEBVTT\n\n"));
+    assert!(ass_vtt.contains("00:01:02.050 --> 00:01:05.500"));
+    assert!(ass_vtt.contains("Hello, world!\nLine 2"));
+    assert!(!ass_vtt.contains("\\i1"));
+
+    // WebVTT pass-through
+    let existing = b"\xEF\xBB\xBFWEBVTT\n\n00:00:01.000 --> 00:00:02.000\nAlready VTT\n";
+    assert_eq!(
+        to_webvtt(existing),
+        "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nAlready VTT\n"
+    );
+
+    // UTF-16LE BOM
+    let srt_str = "1\n00:00:01,000 --> 00:00:02,000\nCafé\n";
+    let mut utf16_bytes = vec![0xFF, 0xFE];
+    for unit in srt_str.encode_utf16() {
+        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let decoded_utf16 = to_webvtt(&utf16_bytes);
+    assert!(decoded_utf16.contains("Café"));
+
+    // Windows-1252 (0xE9 = é)
+    let win1252 = b"1\n00:00:01,000 --> 00:00:02,000\nCaf\xe9\n";
+    let decoded_1252 = to_webvtt(win1252);
+    assert!(decoded_1252.contains("Café"));
+}
+
+#[tokio::test]
+async fn test_live_proxy_server_range_playlist_subtitle_image() {
+    let media_bytes = b"0123456789ABCDEF";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let upstream_base = format!("http://127.0.0.1:{}", addr.port());
+    let upstream_base_clone = upstream_base.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let ubase = upstream_base_clone.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                let path = first.split_whitespace().nth(1).unwrap_or("/");
+
+                let resp: Vec<u8> = match path {
+                    "/video.mp4" => {
+                        assert!(req.to_ascii_lowercase().contains("referer: https://origin.test/"));
+                        assert!(req.to_ascii_lowercase().contains("x-auth: bearer-123"));
+                        if let Some(range_line) = req
+                            .lines()
+                            .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                        {
+                            assert!(range_line.contains("bytes=4-9"));
+                            let slice = &media_bytes[4..=9];
+                            let hdr = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nContent-Range: bytes 4-9/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                slice.len(),
+                                media_bytes.len()
+                            );
+                            let mut out = hdr.into_bytes();
+                            out.extend_from_slice(slice);
+                            out
+                        } else {
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                media_bytes.len()
+                            );
+                            let mut out = hdr.into_bytes();
+                            out.extend_from_slice(media_bytes);
+                            out
+                        }
+                    }
+                    "/hls/master.m3u8" => {
+                        let body = format!(
+                            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n{ubase}/hls/stream.m3u8\n"
+                        );
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                        .into_bytes()
+                    }
+                    "/hls/stream.m3u8" => {
+                        let body = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:5.0,\nseg0.ts\n";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                        .into_bytes()
+                    }
+                    "/hls/seg0.ts" => {
+                        let body = b"TS_SEGMENT_BYTES";
+                        let mut out = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes();
+                        out.extend_from_slice(body);
+                        out
+                    }
+                    "/hls/redirect" => {
+                        "HTTP/1.1 302 Found\r\nLocation: /hls/nested/sub.m3u8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .as_bytes()
+                            .to_vec()
+                    }
+                    "/hls/nested/sub.m3u8" => {
+                        let body = "#EXTM3U\n#EXTINF:4.0,\nchunk.ts\n";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                        .into_bytes()
+                    }
+                    "/hls/nested/chunk.ts" => {
+                        let body = b"NESTED_REDIRECT_CHUNK";
+                        let mut out = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes();
+                        out.extend_from_slice(body);
+                        out
+                    }
+                    "/sub.srt" => {
+                        let body = b"1\n00:00:00,500 --> 00:00:02,000\nSub test\n";
+                        let mut out = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes();
+                        out.extend_from_slice(body);
+                        out
+                    }
+                    "/poster.jpg" => {
+                        assert!(req.to_ascii_lowercase().contains("referer: https://img.ref/"));
+                        let body = b"JPEG_DATA";
+                        let mut out = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes();
+                        out.extend_from_slice(body);
+                        out
+                    }
+                    _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                };
+
+                let _ = socket.write_all(&resp).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    let proxy = ProxyServer::start().await.unwrap();
+    assert!(proxy.base_url().starts_with("http://127.0.0.1:"));
+
+    let client = reqwest::Client::new();
+
+    // 1. Direct MP4 Range test + custom headers + CORS
+    let mut headers = HashMap::new();
+    headers.insert("x-auth".into(), "bearer-123".into());
+    let direct_url = proxy.register_stream(
+        format!("{upstream_base}/video.mp4"),
+        Some("https://origin.test/".into()),
+        headers.clone(),
+    );
+
+    let range_resp = client
+        .get(&direct_url)
+        .header(RANGE, "bytes=4-9")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(range_resp.status().as_u16(), 206);
+    assert_eq!(
+        range_resp.headers().get("access-control-allow-origin").unwrap(),
+        "*"
+    );
+    assert_eq!(
+        range_resp.headers().get("content-range").unwrap(),
+        "bytes 4-9/16"
+    );
+    assert_eq!(range_resp.bytes().await.unwrap().as_ref(), b"456789");
+
+    // 2. HLS playlist -> nested playlist -> segment test
+    let hls_url = proxy.register_stream(
+        format!("{upstream_base}/hls/master.m3u8"),
+        None,
+        HashMap::new(),
+    );
+    assert!(hls_url.ends_with("/index.m3u8"));
+    let master_body = client.get(&hls_url).send().await.unwrap().text().await.unwrap();
+    let variant_url = master_body
+        .lines()
+        .find(|l| !l.starts_with('#') && !l.is_empty())
+        .unwrap();
+    assert!(variant_url.contains("/playlist?u="));
+
+    let media_body = client
+        .get(variant_url)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(media_body.contains("#EXT-X-KEY:METHOD=AES-128,URI=\"http://127.0.0.1:"));
+    let seg_url = media_body
+        .lines()
+        .find(|l| !l.starts_with('#') && !l.is_empty())
+        .unwrap();
+    assert!(seg_url.contains("/segment?u="));
+
+    let seg_bytes = client.get(seg_url).send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(seg_bytes.as_ref(), b"TS_SEGMENT_BYTES");
+
+    // 2b. Extensionless URL with link_type = Some("M3u8") + HTTP redirect base URL resolution
+    let redirected_hls_url = proxy.register_stream_with_kind(
+        format!("{upstream_base}/hls/redirect"),
+        None,
+        HashMap::new(),
+        Some("M3u8"),
+    );
+    assert!(redirected_hls_url.ends_with("/index.m3u8"));
+    let redirected_body = client
+        .get(&redirected_hls_url)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let nested_chunk_url = redirected_body
+        .lines()
+        .find(|l| !l.starts_with('#') && !l.is_empty())
+        .unwrap();
+    assert!(nested_chunk_url.contains("/segment?u="));
+    let nested_chunk_bytes = client
+        .get(nested_chunk_url)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(nested_chunk_bytes.as_ref(), b"NESTED_REDIRECT_CHUNK");
+
+    // 3. Subtitle SRT -> WebVTT proxy test
+    let sub_url = proxy.register_subtitle(format!("{upstream_base}/sub.srt"), HashMap::new());
+    let sub_resp = client.get(&sub_url).send().await.unwrap();
+    assert_eq!(sub_resp.status().as_u16(), 200);
+    assert!(sub_resp
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("text/vtt"));
+    let sub_text = sub_resp.text().await.unwrap();
+    assert!(sub_text.starts_with("WEBVTT\n\n"));
+    assert!(sub_text.contains("00:00:00.500 --> 00:00:02.000"));
+
+    // 4. Image proxy test
+    let img_url = proxy.image_proxy_url(
+        &format!("{upstream_base}/poster.jpg"),
+        Some("https://img.ref/"),
+    );
+    let img_resp = client.get(&img_url).send().await.unwrap();
+    assert_eq!(img_resp.status().as_u16(), 200);
+    assert_eq!(img_resp.bytes().await.unwrap().as_ref(), b"JPEG_DATA");
+
+    // Keep Arc usage clean if needed
+    let _ = Arc::new(proxy);
+}

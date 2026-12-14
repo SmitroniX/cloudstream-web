@@ -1,1 +1,705 @@
-// Implemented by cs3-runtime worker.
+use anyhow::{anyhow, Context, Result};
+use cs_core::models::{
+    HomePageResponse, LoadLinksResult, MediaDetails, ProviderInfo, RuntimeStatus, SearchItem,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use thiserror::Error;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{oneshot, Mutex};
+use tokio::task::JoinHandle;
+use tracing::{debug, error, info, warn};
+
+const DEFAULT_LOG_CAPACITY: usize = 500;
+const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Error)]
+pub enum BridgeError {
+    #[error("Java runtime not found: {0}")]
+    JavaNotFound(String),
+    #[error("Sidecar RPC error ({code}): {message}")]
+    Rpc {
+        code: i64,
+        message: String,
+        data: Option<String>,
+    },
+    #[error("Sidecar timed out after {0:?}")]
+    Timeout(Duration),
+    #[error("Sidecar process disconnected: {0}")]
+    Disconnected(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PingResult {
+    pub ok: bool,
+    pub java_version: String,
+    pub loaded_plugins: usize,
+    pub providers: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadPluginResult {
+    pub plugin_name: String,
+    pub providers: Vec<ProviderInfo>,
+    pub extractors: Vec<String>,
+}
+
+struct ProcessHandles {
+    child: Arc<std::sync::Mutex<Option<Child>>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
+    alive: Arc<AtomicBool>,
+    stdout_task: JoinHandle<()>,
+    stderr_task: JoinHandle<()>,
+}
+
+impl ProcessHandles {
+    fn kill_sync(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        self.stdout_task.abort();
+        self.stderr_task.abort();
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.start_kill();
+            }
+        }
+    }
+}
+
+pub struct SidecarBridge {
+    jar_path: PathBuf,
+    data_dir: PathBuf,
+    cache_dir: PathBuf,
+    java_override: Option<PathBuf>,
+    java_path: PathBuf,
+    java_version: Arc<Mutex<Option<String>>>,
+    last_error: Arc<Mutex<Option<String>>>,
+    logs: Arc<Mutex<VecDeque<String>>>,
+    loaded_plugins: Arc<Mutex<Vec<(String, PathBuf)>>>,
+    cached_counts: Arc<Mutex<(usize, usize)>>,
+    process: Arc<Mutex<Option<ProcessHandles>>>,
+    restart_lock: Arc<Mutex<()>>,
+    next_id: AtomicU64,
+    shutting_down: AtomicBool,
+}
+
+impl SidecarBridge {
+    /// Starts the JVM `.cs3` sidecar runtime, verifies connectivity via `ping`,
+    /// and returns a multiplexed JSON-RPC 2.0 bridge.
+    pub async fn start(
+        jar_path: PathBuf,
+        data_dir: PathBuf,
+        cache_dir: PathBuf,
+        java_path: Option<PathBuf>,
+    ) -> Result<Self> {
+        if !jar_path.is_file() {
+            return Err(anyhow!(
+                "cs3-runtime JAR does not exist: {}",
+                jar_path.display()
+            ));
+        }
+        std::fs::create_dir_all(&data_dir)
+            .with_context(|| format!("Failed to create data_dir {}", data_dir.display()))?;
+        std::fs::create_dir_all(&cache_dir)
+            .with_context(|| format!("Failed to create cache_dir {}", cache_dir.display()))?;
+
+        let resolved_java = discover_java(java_path.as_deref())?;
+
+        let bridge = Self {
+            jar_path,
+            data_dir,
+            cache_dir,
+            java_override: java_path,
+            java_path: resolved_java,
+            java_version: Arc::new(Mutex::new(None)),
+            last_error: Arc::new(Mutex::new(None)),
+            logs: Arc::new(Mutex::new(VecDeque::with_capacity(DEFAULT_LOG_CAPACITY))),
+            loaded_plugins: Arc::new(Mutex::new(Vec::new())),
+            cached_counts: Arc::new(Mutex::new((0, 0))),
+            process: Arc::new(Mutex::new(None)),
+            restart_lock: Arc::new(Mutex::new(())),
+            next_id: AtomicU64::new(1),
+            shutting_down: AtomicBool::new(false),
+        };
+
+        bridge.spawn_process().await?;
+        let ping_res = bridge.ping_once().await?;
+        *bridge.java_version.lock().await = Some(ping_res.java_version.clone());
+        *bridge.cached_counts.lock().await = (ping_res.loaded_plugins, ping_res.providers);
+
+        Ok(bridge)
+    }
+
+    pub async fn status(&self) -> RuntimeStatus {
+        let alive = self.is_alive().await;
+        let java_version = self.java_version.lock().await.clone();
+        let last_error = self.last_error.lock().await.clone();
+        let (loaded_plugins, provider_count) = if alive {
+            if let Ok(p) = self.ping_once().await {
+                *self.cached_counts.lock().await = (p.loaded_plugins, p.providers);
+                (p.loaded_plugins, p.providers)
+            } else {
+                *self.cached_counts.lock().await
+            }
+        } else {
+            *self.cached_counts.lock().await
+        };
+
+        RuntimeStatus {
+            running: self.is_alive().await,
+            java_path: Some(self.java_path.to_string_lossy().into_owned()),
+            java_version,
+            jar_path: Some(self.jar_path.to_string_lossy().into_owned()),
+            loaded_plugins,
+            provider_count,
+            last_error,
+        }
+    }
+
+    pub async fn get_logs(&self) -> Vec<String> {
+        self.logs.lock().await.iter().cloned().collect()
+    }
+
+    pub async fn restart(&self) -> Result<()> {
+        let _guard = self.restart_lock.lock().await;
+        self.shutting_down.store(false, Ordering::SeqCst);
+        self.stop_current_process().await;
+        self.spawn_process().await?;
+        let ping_res = self.ping_once().await?;
+        *self.java_version.lock().await = Some(ping_res.java_version);
+        *self.last_error.lock().await = None;
+        self.reload_tracked_plugins().await;
+        Ok(())
+    }
+
+    pub async fn ping(&self) -> Result<PingResult> {
+        let res: PingResult = self.call("ping", json!({})).await?;
+        *self.java_version.lock().await = Some(res.java_version.clone());
+        *self.cached_counts.lock().await = (res.loaded_plugins, res.providers);
+        Ok(res)
+    }
+
+    pub async fn load_plugin(&self, id: &str, path: &Path) -> Result<LoadPluginResult> {
+        let abs_path = path
+            .canonicalize()
+            .unwrap_or_else(|_| path.to_path_buf())
+            .to_string_lossy()
+            .into_owned();
+        let res: LoadPluginResult = self
+            .call(
+                "loadPlugin",
+                json!({
+                    "id": id,
+                    "path": abs_path,
+                }),
+            )
+            .await?;
+
+        let mut tracked = self.loaded_plugins.lock().await;
+        if let Some(existing) = tracked.iter_mut().find(|(pid, _)| pid == id) {
+            existing.1 = path.to_path_buf();
+        } else {
+            tracked.push((id.to_string(), path.to_path_buf()));
+        }
+        Ok(res)
+    }
+
+    pub async fn unload_plugin(&self, id: &str) -> Result<()> {
+        let _: Value = self.call("unloadPlugin", json!({ "id": id })).await?;
+        let mut tracked = self.loaded_plugins.lock().await;
+        tracked.retain(|(pid, _)| pid != id);
+        Ok(())
+    }
+
+    pub async fn list_providers(&self) -> Result<Vec<ProviderInfo>> {
+        self.call("listProviders", json!({})).await
+    }
+
+    pub async fn get_main_page(&self, api_name: &str, page: u32) -> Result<HomePageResponse> {
+        self.call(
+            "getMainPage",
+            json!({
+                "apiName": api_name,
+                "page": page,
+            }),
+        )
+        .await
+    }
+
+    pub async fn search(
+        &self,
+        api_name: &str,
+        query: &str,
+        page: u32,
+    ) -> Result<Vec<SearchItem>> {
+        self.call(
+            "search",
+            json!({
+                "apiName": api_name,
+                "query": query,
+                "page": page,
+            }),
+        )
+        .await
+    }
+
+    pub async fn quick_search(&self, api_name: &str, query: &str) -> Result<Vec<SearchItem>> {
+        self.call(
+            "quickSearch",
+            json!({
+                "apiName": api_name,
+                "query": query,
+            }),
+        )
+        .await
+    }
+
+    pub async fn load(&self, api_name: &str, url: &str) -> Result<MediaDetails> {
+        self.call(
+            "load",
+            json!({
+                "apiName": api_name,
+                "url": url,
+            }),
+        )
+        .await
+    }
+
+    pub async fn load_links(&self, api_name: &str, data: &str) -> Result<LoadLinksResult> {
+        self.call(
+            "loadLinks",
+            json!({
+                "apiName": api_name,
+                "data": data,
+            }),
+        )
+        .await
+    }
+
+    pub async fn shutdown(&self) -> Result<()> {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        if self.is_alive().await {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                self.send_rpc_once("shutdown", json!({})),
+            )
+            .await;
+        }
+        self.stop_current_process().await;
+        Ok(())
+    }
+
+    async fn is_alive(&self) -> bool {
+        let guard = self.process.lock().await;
+        guard
+            .as_ref()
+            .map(|p| p.alive.load(Ordering::SeqCst))
+            .unwrap_or(false)
+    }
+
+    async fn ping_once(&self) -> Result<PingResult> {
+        let val = self.send_rpc_once("ping", json!({})).await?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    async fn call<T: for<'de> Deserialize<'de>>(&self, method: &str, params: Value) -> Result<T> {
+        match self.send_rpc_once(method, params.clone()).await {
+            Ok(val) => Ok(serde_json::from_value(val)?),
+            Err(err) => {
+                if !self.shutting_down.load(Ordering::SeqCst) && self.should_auto_restart(&err).await
+                {
+                    warn!("Sidecar unavailable during '{method}' ({err}); auto-restarting JVM sidecar");
+                    self.restart().await?;
+                    let val = self.send_rpc_once(method, params).await?;
+                    Ok(serde_json::from_value(val)?)
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    async fn should_auto_restart(&self, err: &anyhow::Error) -> bool {
+        if !self.is_alive().await {
+            return true;
+        }
+        err.downcast_ref::<BridgeError>()
+            .map(|e| matches!(e, BridgeError::Disconnected(_)))
+            .unwrap_or(false)
+    }
+
+    async fn send_rpc_once(&self, method: &str, params: Value) -> Result<Value> {
+        let (stdin_arc, pending_arc, alive_arc) = {
+            let guard = self.process.lock().await;
+            let proc = guard.as_ref().ok_or_else(|| {
+                anyhow!(BridgeError::Disconnected("Sidecar is not running".into()))
+            })?;
+            if !proc.alive.load(Ordering::SeqCst) {
+                return Err(anyhow!(BridgeError::Disconnected(
+                    "Sidecar process has exited".into()
+                )));
+            }
+            (
+                Arc::clone(&proc.stdin),
+                Arc::clone(&proc.pending),
+                Arc::clone(&proc.alive),
+            )
+        };
+
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let mut line = serde_json::to_string(&req)?;
+        line.push('\n');
+
+        let (tx, rx) = oneshot::channel();
+        pending_arc.lock().await.insert(id, tx);
+
+        {
+            let mut stdin_guard = stdin_arc.lock().await;
+            let write_res = if let Some(stdin) = stdin_guard.as_mut() {
+                match stdin.write_all(line.as_bytes()).await {
+                    Ok(()) => stdin.flush().await,
+                    Err(e) => Err(e),
+                }
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "stdin closed",
+                ))
+            };
+            if let Err(e) = write_res {
+                pending_arc.lock().await.remove(&id);
+                alive_arc.store(false, Ordering::SeqCst);
+                return Err(anyhow!(BridgeError::Disconnected(format!(
+                    "Failed writing RPC '{method}': {e}"
+                ))));
+            }
+        }
+
+        match tokio::time::timeout(DEFAULT_RPC_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_canceled)) => Err(anyhow!(BridgeError::Disconnected(
+                "Response channel closed".into()
+            ))),
+            Err(_) => {
+                pending_arc.lock().await.remove(&id);
+                Err(anyhow!(BridgeError::Timeout(DEFAULT_RPC_TIMEOUT)))
+            }
+        }
+    }
+
+    async fn spawn_process(&self) -> Result<()> {
+        let java_bin = discover_java(self.java_override.as_deref())
+            .unwrap_or_else(|_| self.java_path.clone());
+
+        let mut cmd = Command::new(&java_bin);
+        cmd.arg("-Xmx512m")
+            .arg("-jar")
+            .arg(&self.jar_path)
+            .arg("--data-dir")
+            .arg(&self.data_dir)
+            .arg("--cache-dir")
+            .arg(&self.cache_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let mut child = cmd.spawn().with_context(|| {
+            format!(
+                "Failed to spawn Java runtime '{}' with JAR '{}'",
+                java_bin.display(),
+                self.jar_path.display()
+            )
+        })?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("Failed to open sidecar stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("Failed to open sidecar stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow!("Failed to open sidecar stderr"))?;
+
+        let alive = Arc::new(AtomicBool::new(true));
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let stdin_arc = Arc::new(Mutex::new(Some(stdin)));
+        let child_arc = Arc::new(std::sync::Mutex::new(Some(child)));
+
+        let stdout_task = {
+            let pending = Arc::clone(&pending);
+            let alive = Arc::clone(&alive);
+            let last_error = Arc::clone(&self.last_error);
+            let logs = Arc::clone(&self.logs);
+            let child_arc = Arc::clone(&child_arc);
+
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let parsed: Value = match serde_json::from_str(trimmed) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            warn!("Non-JSON line from sidecar stdout: {trimmed} ({e})");
+                            push_log(&logs, format!("[stdout-parse-error] {trimmed}")).await;
+                            continue;
+                        }
+                    };
+                    let Some(id) = parsed.get("id").and_then(|v| v.as_u64()) else {
+                        debug!("JSON-RPC message without numeric id: {trimmed}");
+                        continue;
+                    };
+                    let tx = pending.lock().await.remove(&id);
+                    if let Some(tx) = tx {
+                        if let Some(err_obj) = parsed.get("error") {
+                            let code = err_obj
+                                .get("code")
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(-32000);
+                            let message = err_obj
+                                .get("message")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Unknown JVM error")
+                                .to_string();
+                            let data = err_obj
+                                .get("data")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string());
+                            let _ = tx.send(Err(anyhow!(BridgeError::Rpc {
+                                code,
+                                message,
+                                data
+                            })));
+                        } else {
+                            let result = parsed.get("result").cloned().unwrap_or(Value::Null);
+                            let _ = tx.send(Ok(result));
+                        }
+                    }
+                }
+
+                // EOF on stdout -> process exited
+                alive.store(false, Ordering::SeqCst);
+                let exit_msg = {
+                    let taken = child_arc.lock().ok().and_then(|mut g| g.take());
+                    if let Some(mut c) = taken {
+                        match c.try_wait() {
+                            Ok(Some(status)) => format!("JVM sidecar exited ({status})"),
+                            _ => "JVM sidecar stdout closed".to_string(),
+                        }
+                    } else {
+                        "JVM sidecar stdout closed".to_string()
+                    }
+                };
+                *last_error.lock().await = Some(exit_msg.clone());
+                let mut map = pending.lock().await;
+                for (_, tx) in map.drain() {
+                    let _ = tx.send(Err(anyhow!(BridgeError::Disconnected(exit_msg.clone()))));
+                }
+            })
+        };
+
+        let stderr_task = {
+            let logs = Arc::clone(&self.logs);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    debug!("[cs3-runtime] {line}");
+                    push_log(&logs, line).await;
+                }
+            })
+        };
+
+        let handles = ProcessHandles {
+            child: child_arc,
+            stdin: stdin_arc,
+            pending,
+            alive,
+            stdout_task,
+            stderr_task,
+        };
+
+        *self.process.lock().await = Some(handles);
+        info!("Spawned cs3-runtime JVM sidecar using {}", java_bin.display());
+        Ok(())
+    }
+
+    async fn stop_current_process(&self) {
+        let taken = self.process.lock().await.take();
+        if let Some(handles) = taken {
+            handles.alive.store(false, Ordering::SeqCst);
+            handles.stdin.lock().await.take();
+            let child = handles.child.lock().ok().and_then(|mut g| g.take());
+            if let Some(mut child) = child {
+                match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+                    Ok(_) => {}
+                    Err(_) => {
+                        let _ = child.kill().await;
+                    }
+                }
+            }
+            handles.stdout_task.abort();
+            handles.stderr_task.abort();
+        }
+    }
+
+    async fn reload_tracked_plugins(&self) {
+        let plugins = self.loaded_plugins.lock().await.clone();
+        for (id, path) in plugins {
+            if !path.is_file() {
+                warn!(
+                    "Cannot reload plugin '{}' after restart; missing {}",
+                    id,
+                    path.display()
+                );
+                continue;
+            }
+            let abs = path
+                .canonicalize()
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned();
+            if let Err(err) = self
+                .send_rpc_once("loadPlugin", json!({ "id": id, "path": abs }))
+                .await
+            {
+                error!("Failed to reload plugin '{}' after sidecar restart: {err}", id);
+            }
+        }
+    }
+}
+
+impl Drop for SidecarBridge {
+    fn drop(&mut self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        if let Ok(mut guard) = self.process.try_lock() {
+            if let Some(handles) = guard.take() {
+                handles.kill_sync();
+            }
+        }
+    }
+}
+
+async fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, line: String) {
+    let mut guard = logs.lock().await;
+    if guard.len() >= DEFAULT_LOG_CAPACITY {
+        guard.pop_front();
+    }
+    guard.push_back(line);
+}
+
+fn java_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "java.exe"
+    } else {
+        "java"
+    }
+}
+
+/// Resolves the `java` executable in priority order:
+/// 1. Explicit `java_path` setting
+/// 2. `JAVA_HOME` environment variable
+/// 3. `PATH` (and common install directories on Windows/Linux)
+pub fn discover_java(java_override: Option<&Path>) -> Result<PathBuf> {
+    if let Some(custom) = java_override {
+        let candidate = if custom.is_dir() {
+            let bin = custom.join("bin").join(java_binary_name());
+            if bin.is_file() {
+                bin
+            } else {
+                custom.join(java_binary_name())
+            }
+        } else {
+            custom.to_path_buf()
+        };
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+        return Err(anyhow!(BridgeError::JavaNotFound(format!(
+            "Configured javaPath does not exist: {}",
+            custom.display()
+        ))));
+    }
+
+    if let Ok(java_home) = std::env::var("JAVA_HOME") {
+        let trimmed = java_home.trim();
+        if !trimmed.is_empty() {
+            let bin = PathBuf::from(trimmed).join("bin").join(java_binary_name());
+            if bin.is_file() {
+                return Ok(bin);
+            }
+        }
+    }
+
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(java_binary_name());
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        for root in [
+            r"C:\Program Files\Java",
+            r"C:\Program Files\Eclipse Adoptium",
+            r"C:\Program Files\Microsoft",
+        ] {
+            if let Ok(entries) = std::fs::read_dir(root) {
+                let mut dirs: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path().join("bin").join("java.exe"))
+                    .filter(|p| p.is_file())
+                    .collect();
+                dirs.sort();
+                if let Some(last) = dirs.pop() {
+                    return Ok(last);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        for candidate in ["/usr/bin/java", "/usr/local/bin/java"] {
+            let p = PathBuf::from(candidate);
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+
+    Err(anyhow!(BridgeError::JavaNotFound(
+        "Could not locate java executable in settings, JAVA_HOME, or PATH".into()
+    )))
+}
