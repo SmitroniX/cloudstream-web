@@ -25,6 +25,7 @@ const DEFAULT_JVM_MAX_HEAP_MB: u32 = 512;
 #[derive(Debug, Clone)]
 pub struct BridgeConfig {
     pub java_path: Option<PathBuf>,
+    pub bundled_java_path: Option<PathBuf>,
     pub jvm_max_heap_mb: u32,
     pub call_timeout_secs: u64,
     pub dns_provider: String,
@@ -37,6 +38,7 @@ impl Default for BridgeConfig {
     fn default() -> Self {
         Self {
             java_path: None,
+            bundled_java_path: None,
             jvm_max_heap_mb: DEFAULT_JVM_MAX_HEAP_MB,
             call_timeout_secs: DEFAULT_RPC_TIMEOUT_SECS,
             dns_provider: "system".to_string(),
@@ -56,6 +58,7 @@ impl BridgeConfig {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from),
+            bundled_java_path: None,
             jvm_max_heap_mb: settings.jvm_max_heap_mb.max(128),
             call_timeout_secs: settings.provider_timeout_secs.max(5),
             dns_provider: if settings.dns_provider.trim().is_empty() {
@@ -189,7 +192,10 @@ impl SidecarBridge {
         std::fs::create_dir_all(&cache_dir)
             .with_context(|| format!("Failed to create cache_dir {}", cache_dir.display()))?;
 
-        let resolved_java = discover_java(config.java_path.as_deref())?;
+        let resolved_java = discover_java(
+            config.java_path.as_deref(),
+            config.bundled_java_path.as_deref(),
+        )?;
 
         let bridge = Self {
             jar_path,
@@ -485,8 +491,11 @@ impl SidecarBridge {
     }
 
     async fn spawn_process(&self) -> Result<()> {
-        let java_bin = discover_java(self.config.java_path.as_deref())
-            .unwrap_or_else(|_| self.java_path.clone());
+        let java_bin = discover_java(
+            self.config.java_path.as_deref(),
+            self.config.bundled_java_path.as_deref(),
+        )
+        .unwrap_or_else(|_| self.java_path.clone());
 
         let heap_mb = self.config.jvm_max_heap_mb.max(128);
         let mut cmd = Command::new(&java_bin);
@@ -719,29 +728,62 @@ fn java_binary_name() -> &'static str {
     }
 }
 
+fn resolve_java_candidate(path: &Path) -> Option<PathBuf> {
+    let candidate = if path.is_dir() {
+        let bin = path.join("bin").join(java_binary_name());
+        if bin.is_file() {
+            bin
+        } else {
+            path.join(java_binary_name())
+        }
+    } else {
+        path.to_path_buf()
+    };
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 /// Resolves the `java` executable in priority order:
 /// 1. Explicit `java_path` setting
-/// 2. `JAVA_HOME` environment variable
-/// 3. `PATH` (and common install directories on Windows/Linux)
-pub fn discover_java(java_override: Option<&Path>) -> Result<PathBuf> {
+/// 2. Bundled JRE path (from Tauri resource dir)
+/// 3. Portable executable-adjacent JRE (`<exe_dir>/resources/jre/bin/java` or `<exe_dir>/jre/bin/java`)
+/// 4. `JAVA_HOME` environment variable
+/// 5. `PATH` (and common install directories on Windows/Linux)
+pub fn discover_java(java_override: Option<&Path>, bundled_java: Option<&Path>) -> Result<PathBuf> {
     if let Some(custom) = java_override {
-        let candidate = if custom.is_dir() {
-            let bin = custom.join("bin").join(java_binary_name());
-            if bin.is_file() {
-                bin
-            } else {
-                custom.join(java_binary_name())
-            }
-        } else {
-            custom.to_path_buf()
-        };
-        if candidate.is_file() {
+        if let Some(candidate) = resolve_java_candidate(custom) {
             return Ok(candidate);
         }
         return Err(anyhow!(BridgeError::JavaNotFound(format!(
             "Configured javaPath does not exist: {}",
             custom.display()
         ))));
+    }
+
+    if let Some(bundled) = bundled_java {
+        if let Some(candidate) = resolve_java_candidate(bundled) {
+            return Ok(candidate);
+        }
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for candidate in [
+                exe_dir
+                    .join("resources")
+                    .join("jre")
+                    .join("bin")
+                    .join(java_binary_name()),
+                exe_dir.join("jre").join("bin").join(java_binary_name()),
+            ] {
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+            }
+        }
     }
 
     if let Ok(java_home) = std::env::var("JAVA_HOME") {

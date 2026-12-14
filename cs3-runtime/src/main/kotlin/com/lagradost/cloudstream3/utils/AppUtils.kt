@@ -11,12 +11,10 @@ object AppUtils {
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
         .configure(DeserializationFeature.ACCEPT_SINGLE_VALUE_AS_ARRAY, true)
 
-    @JvmStatic
     fun <T> parseJson(text: String, clazz: Class<T>): T {
         return mapper.readValue(text, clazz)
     }
 
-    @JvmStatic
     fun <T> tryParseJson(text: String?, clazz: Class<T>): T? {
         if (text.isNullOrBlank()) return null
         return try {
@@ -39,12 +37,10 @@ object AppUtils {
         }
     }
 
-    @JvmStatic
     fun <T> parseJson(text: String, typeRef: TypeReference<T>): T {
         return mapper.readValue(text, typeRef)
     }
 
-    @JvmStatic
     fun toJson(obj: Any): String {
         return mapper.writeValueAsString(obj)
     }

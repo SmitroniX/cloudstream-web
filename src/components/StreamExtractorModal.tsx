@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Captions,
@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Loader2,
   Play,
+  RefreshCw,
   ShieldAlert,
   X,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import type {
   StreamLink,
 } from '../types/cloudstream';
 import { extractErrorMessage, qualityLabel } from '../utils/format';
+import { isPlayableStreamLink, pickBestStreamIndex } from '../utils/stream';
 
 interface StreamExtractorModalProps {
   apiName: string;
@@ -31,6 +33,7 @@ interface StreamExtractorModalProps {
   episodes?: Episode[];
   currentEpisodeIndex?: number;
   startSecs?: number;
+  autoPlayIfBuiltin?: boolean;
   onClose: () => void;
 }
 
@@ -46,6 +49,7 @@ export function StreamExtractorModal({
   episodes,
   currentEpisodeIndex,
   startSecs = 0,
+  autoPlayIfBuiltin = true,
   onClose,
 }: StreamExtractorModalProps) {
   const { settings, startPlayback, notify, setActiveTab } = useApp();
@@ -54,11 +58,29 @@ export function StreamExtractorModal({
   const [result, setResult] = useState<LoadLinksResult | null>(null);
   const [players, setPlayers] = useState<DetectedPlayer[]>([]);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [autoLaunched, setAutoLaunched] = useState(false);
+
+  const shouldAutoPlay =
+    autoPlayIfBuiltin && settings.playerMode === 'builtin';
+
+  const shouldAutoPlayRef = useRef(shouldAutoPlay);
+  shouldAutoPlayRef.current = shouldAutoPlay;
+
+  const preferredQualityRef = useRef(settings.preferredQuality);
+  preferredQualityRef.current = settings.preferredQuality;
+
+  const startPlaybackRef = useRef(startPlayback);
+  startPlaybackRef.current = startPlayback;
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
+    setAutoLaunched(false);
 
     Promise.all([
       api.getStreamLinks(apiName, episodeData),
@@ -69,11 +91,39 @@ export function StreamExtractorModal({
         const sortedLinks = [...linksRes.links].sort(
           (a, b) => (b.quality || 0) - (a.quality || 0),
         );
+        const subtitles = linksRes.subtitles ?? [];
         setResult({
           links: sortedLinks,
-          subtitles: linksRes.subtitles ?? [],
+          subtitles,
         });
         setPlayers(detected);
+
+        if (shouldAutoPlayRef.current && sortedLinks.length > 0) {
+          const bestIdx = pickBestStreamIndex(
+            sortedLinks,
+            preferredQualityRef.current,
+          );
+          if (bestIdx >= 0) {
+            setAutoLaunched(true);
+            onCloseRef.current();
+            startPlaybackRef.current({
+              apiName,
+              mediaUrl,
+              title,
+              posterUrl,
+              episodeData,
+              episodeName,
+              season,
+              episode,
+              links: sortedLinks,
+              subtitles,
+              selectedLinkIndex: bestIdx,
+              startSecs,
+              episodes,
+              currentEpisodeIndex,
+            });
+          }
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -86,7 +136,20 @@ export function StreamExtractorModal({
     return () => {
       active = false;
     };
-  }, [apiName, episodeData]);
+  }, [
+    apiName,
+    currentEpisodeIndex,
+    episode,
+    episodeData,
+    episodeName,
+    episodes,
+    mediaUrl,
+    posterUrl,
+    retryNonce,
+    season,
+    startSecs,
+    title,
+  ]);
 
   const handlePlayBuiltin = (index: number) => {
     if (!result) return;
@@ -184,6 +247,31 @@ export function StreamExtractorModal({
       ? settings.playerMode
       : players[0]?.id ?? 'mpv';
 
+  if (shouldAutoPlay && (loading || autoLaunched)) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+        <div className="flex w-full max-w-sm items-center gap-3.5 rounded-2xl border border-white/10 bg-[var(--bg-sidebar)]/95 px-5 py-4 shadow-2xl">
+          <Loader2 className="h-5 w-5 shrink-0 animate-spin text-[var(--accent-brand)]" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-white">Loading streams...</p>
+            <p className="truncate text-xs text-slate-400">
+              {title}
+              {episodeName ? ` · ${episodeName}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            title="Cancel"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-white/[0.06] hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-[var(--bg-sidebar)] shadow-2xl">
@@ -221,10 +309,44 @@ export function StreamExtractorModal({
                 Failed to extract stream links
               </div>
               <p className="mt-1 text-xs text-red-300/80">{error}</p>
+              <div className="mt-4 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRetryNonce((n) => n + 1)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-brand)] px-4 py-1.5 text-xs font-semibold text-[#14171C] transition-colors hover:bg-[var(--accent-brand-hover)]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-full border border-white/10 px-4 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           ) : !result || result.links.length === 0 ? (
-            <div className="py-12 text-center text-sm text-slate-400">
-              No playable stream links were returned by this provider.
+            <div className="flex flex-col items-center py-12 text-center text-sm text-slate-400">
+              <p>No playable stream links were returned by this provider.</p>
+              <div className="mt-4 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRetryNonce((n) => n + 1)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-brand)] px-4 py-1.5 text-xs font-semibold text-[#14171C] transition-colors hover:bg-[var(--accent-brand-hover)]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-full border border-white/10 px-4 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-3">
@@ -241,8 +363,9 @@ export function StreamExtractorModal({
               )}
 
               {result.links.map((link, idx) => {
-                const isPlayableType =
-                  link.linkType !== 'Torrent' && link.linkType !== 'Magnet';
+                const isTorrentOrMagnet =
+                  link.linkType === 'Torrent' || link.linkType === 'Magnet';
+                const isBuiltinPlayable = isPlayableStreamLink(link);
                 const isBusyExt = busyAction === `ext-${link.url}`;
                 const isBusyDl = busyAction === `dl-${link.url}`;
 
@@ -282,7 +405,7 @@ export function StreamExtractorModal({
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={!isPlayableType || link.isDrm}
+                        disabled={!isBuiltinPlayable}
                         onClick={() => handlePlayBuiltin(idx)}
                         className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-brand)] px-4 py-1.5 text-xs font-semibold text-[#14171C] transition-colors hover:bg-[var(--accent-brand-hover)] disabled:cursor-not-allowed disabled:opacity-40"
                       >
@@ -292,7 +415,7 @@ export function StreamExtractorModal({
 
                       <button
                         type="button"
-                        disabled={!isPlayableType || isBusyExt}
+                        disabled={isTorrentOrMagnet || isBusyExt}
                         onClick={() =>
                           handleExternalPlay(link, preferredExternalId)
                         }
@@ -309,7 +432,7 @@ export function StreamExtractorModal({
 
                       <button
                         type="button"
-                        disabled={!isPlayableType || isBusyDl}
+                        disabled={isTorrentOrMagnet || isBusyDl}
                         onClick={() => handleDownload(link)}
                         title="Download"
                         className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[var(--bg-control-hover)] disabled:opacity-40"

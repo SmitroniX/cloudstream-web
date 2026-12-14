@@ -39,6 +39,8 @@ export interface ResumeTarget {
   episodeName?: string | null;
   season?: number | null;
   episode?: number | null;
+  episodes?: Episode[];
+  currentEpisodeIndex?: number;
   startSecs: number;
 }
 

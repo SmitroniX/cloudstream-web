@@ -17,6 +17,11 @@ cs3-runtime/.gradle/
 *.jar
 !cs3-runtime/gradle/wrapper/gradle-wrapper.jar
 
+# Bundled JRE & Portable Release Output
+src-tauri/resources/jre/
+src-tauri/resources/*.jar
+dist-portable/
+
 # OS / IDE / Logs
 .DS_Store
 Thumbs.db

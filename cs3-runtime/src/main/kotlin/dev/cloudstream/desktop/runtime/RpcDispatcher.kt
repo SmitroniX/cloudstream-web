@@ -9,11 +9,14 @@ import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -119,33 +122,45 @@ class RpcDispatcher(
     private suspend fun handleGetMainPage(apiName: String, page: Int): HomePageResponseDto {
         val api = APIHolder.getApiFromName(apiName)
         val mainPages = api.mainPage
+        val errors = Collections.synchronizedList(mutableListOf<String>())
+
+        suspend fun fetchSection(
+            name: String,
+            data: String,
+            horizontal: Boolean
+        ): com.lagradost.cloudstream3.HomePageResponse? {
+            return try {
+                withTimeout(20_000L) {
+                    api.getMainPage(page, MainPageRequest(name, data, horizontal))
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                }
+                val errSummary = "${t::class.java.name}: ${t.message ?: "no message"}"
+                errors.add(if (name.isNotBlank()) "[$name] $errSummary" else errSummary)
+                System.err.println("[RpcDispatcher] getMainPage section '$name' failed: $errSummary")
+                t.printStackTrace(System.err)
+                null
+            }
+        }
+
         val responses = if (mainPages.isEmpty()) {
-            listOf(api.getMainPage(page, MainPageRequest("", "", false)))
+            listOf(fetchSection("", "", false))
         } else if (api.sequentialMainPage) {
             val out = mutableListOf<com.lagradost.cloudstream3.HomePageResponse?>()
             for ((idx, mp) in mainPages.withIndex()) {
                 if (idx > 0 && api.sequentialMainPageDelay > 0L) {
                     delay(api.sequentialMainPageDelay)
                 }
-                val resp = try {
-                    api.getMainPage(page, MainPageRequest(mp.name, mp.data, mp.horizontalImages))
-                } catch (t: Throwable) {
-                    System.err.println("[RpcDispatcher] getMainPage section '${mp.name}' failed: ${t.message}")
-                    null
-                }
-                out.add(resp)
+                out.add(fetchSection(mp.name, mp.data, mp.horizontalImages))
             }
             out
         } else {
             coroutineScope {
                 mainPages.map { mp ->
                     async(Dispatchers.IO) {
-                        try {
-                            api.getMainPage(page, MainPageRequest(mp.name, mp.data, mp.horizontalImages))
-                        } catch (t: Throwable) {
-                            System.err.println("[RpcDispatcher] getMainPage section '${mp.name}' failed: ${t.message}")
-                            null
-                        }
+                        fetchSection(mp.name, mp.data, mp.horizontalImages)
                     }
                 }.awaitAll()
             }
@@ -159,6 +174,9 @@ class RpcDispatcher(
                     isHorizontal = list.isHorizontalImages
                 )
             }
+        }
+        if (sections.isEmpty() && errors.isNotEmpty()) {
+            throw ErrorLoadingException("All home sections failed: ${errors.first()}")
         }
         val hasNext = responses.any { it?.hasNext == true }
         return HomePageResponseDto(sections = sections, hasNext = hasNext)

@@ -198,7 +198,7 @@ class BridgeApi extends MainAPI {
     let java_file = src_dir.join("BridgePlugin.java");
     std::fs::write(&java_file, java_source).unwrap();
 
-    let java_bin = discover_java(None).expect("java must be installed");
+    let java_bin = discover_java(None, None).expect("java must be installed");
     let javac_name = if cfg!(windows) { "javac.exe" } else { "javac" };
     let javac_bin = java_bin.with_file_name(javac_name);
 
@@ -356,7 +356,7 @@ async fn test_sidecar_bridge_end_to_end() {
 #[tokio::test]
 async fn test_concurrent_rpc_and_missing_java_override() {
     let missing_java = PathBuf::from("Z:/definitely/missing/java.exe");
-    assert!(discover_java(Some(&missing_java)).is_err());
+    assert!(discover_java(Some(&missing_java), None).is_err());
 
     let temp = TempDir::new().unwrap();
     let jar_path = fat_jar_path();
@@ -418,4 +418,33 @@ async fn test_sidecar_bridge_start_with_config_from_settings() {
     let ping = bridge.ping().await.expect("ping should succeed");
     assert!(ping.ok);
     bridge.shutdown().await.unwrap();
+}
+
+#[test]
+fn test_discover_java_priority_with_bundled_jre() {
+    let temp = TempDir::new().unwrap();
+    let bin_name = if cfg!(windows) { "java.exe" } else { "java" };
+
+    let bundled_dir = temp.path().join("bundled").join("bin");
+    std::fs::create_dir_all(&bundled_dir).unwrap();
+    let bundled_java = bundled_dir.join(bin_name);
+    std::fs::write(&bundled_java, b"stub").unwrap();
+
+    let explicit_dir = temp.path().join("explicit").join("bin");
+    std::fs::create_dir_all(&explicit_dir).unwrap();
+    let explicit_java = explicit_dir.join(bin_name);
+    std::fs::write(&explicit_java, b"stub").unwrap();
+
+    // Explicit java_path wins over bundled_java_path
+    let resolved = discover_java(Some(&explicit_java), Some(&bundled_java)).unwrap();
+    assert_eq!(resolved, explicit_java);
+
+    // bundled_java_path is used when explicit java_path is None
+    let resolved = discover_java(None, Some(&bundled_java)).unwrap();
+    assert_eq!(resolved, bundled_java);
+
+    // Missing bundled_java_path falls back cleanly to system Java
+    let missing_bundled = temp.path().join("missing").join(bin_name);
+    let fallback = discover_java(None, Some(&missing_bundled));
+    assert!(fallback.is_ok(), "Expected fallback to system Java when bundled path is absent");
 }

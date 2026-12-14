@@ -36,7 +36,7 @@
       "icons/icon.png"
     ],
     "resources": [
-      "../cs3-runtime/build/libs/cs3-runtime-all.jar"
+      "resources/**/*"
     ]
   }
 }

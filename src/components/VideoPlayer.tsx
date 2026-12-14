@@ -24,6 +24,7 @@ import * as api from '../api/tauri';
 import { useApp, type PlaybackSession } from '../context/AppContext';
 import type { ResizeMode } from '../types/cloudstream';
 import { extractErrorMessage, formatDuration, qualityLabel } from '../utils/format';
+import { isPlayableStreamLink, pickBestStreamIndex } from '../utils/stream';
 
 interface VideoPlayerProps {
   session: PlaybackSession;
@@ -97,6 +98,116 @@ export function VideoPlayer({
   const skipIntroSecs = Math.max(0, settings.skipIntroSecs || 0);
   const activeLink = session.links[session.selectedLinkIndex] ?? session.links[0];
 
+  const triedIndicesRef = useRef<Set<number>>(new Set([session.selectedLinkIndex]));
+  const activeAttemptKeyRef = useRef<string>('');
+  const handledFailureKeyRef = useRef<string | null>(null);
+  const streamSrcRef = useRef<string | null>(null);
+  streamSrcRef.current = streamSrc;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const onSessionChangeRef = useRef(onSessionChange);
+  onSessionChangeRef.current = onSessionChange;
+  const currentTimeRef = useRef(currentTime);
+  currentTimeRef.current = currentTime;
+
+  useEffect(() => {
+    triedIndicesRef.current = new Set([session.selectedLinkIndex]);
+    handledFailureKeyRef.current = null;
+  }, [session.apiName, session.mediaUrl, session.episodeData, session.links]);
+
+  useEffect(() => {
+    triedIndicesRef.current.add(session.selectedLinkIndex);
+    handledFailureKeyRef.current = null;
+  }, [session.selectedLinkIndex]);
+
+  const findNextPlayableIndex = useCallback((onlyUntried: boolean): number => {
+    const { links, selectedLinkIndex } = sessionRef.current;
+    const total = links.length;
+    for (let offset = 1; offset < total; offset += 1) {
+      const idx = (selectedLinkIndex + offset) % total;
+      const link = links[idx];
+      if (!link || !isPlayableStreamLink(link)) continue;
+      if (onlyUntried && triedIndicesRef.current.has(idx)) continue;
+      return idx;
+    }
+    return -1;
+  }, []);
+
+  const handleSourceFailure = useCallback(
+    (attemptKey: string, errorMessage: string) => {
+      if (attemptKey !== activeAttemptKeyRef.current) return;
+      if (handledFailureKeyRef.current === attemptKey) return;
+      handledFailureKeyRef.current = attemptKey;
+
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+
+      const currentSession = sessionRef.current;
+      triedIndicesRef.current.add(currentSession.selectedLinkIndex);
+
+      const nextIdx = findNextPlayableIndex(true);
+      if (nextIdx >= 0) {
+        const playableTotal = currentSession.links.filter(
+          isPlayableStreamLink,
+        ).length;
+        const triedPlayableCount = Array.from(triedIndicesRef.current).filter(
+          (i) => {
+            const l = currentSession.links[i];
+            return l ? isPlayableStreamLink(l) : false;
+          },
+        ).length;
+        const nextNum = Math.min(playableTotal, triedPlayableCount + 1);
+
+        notify(
+          `Source failed — trying next server (${nextNum}/${playableTotal})...`,
+          'info',
+        );
+
+        const videoPos = videoRef.current?.currentTime;
+        const pos =
+          videoPos != null && Number.isFinite(videoPos) && videoPos > 0
+            ? videoPos
+            : currentSession.startSecs ?? currentTimeRef.current;
+
+        setStreamError(null);
+        setLoadingStream(true);
+        onSessionChangeRef.current({
+          ...currentSession,
+          selectedLinkIndex: nextIdx,
+          startSecs: pos,
+        });
+        return;
+      }
+
+      setStreamError(errorMessage);
+      setLoadingStream(false);
+    },
+    [findNextPlayableIndex, notify],
+  );
+
+  const handleTryNextSource = useCallback(() => {
+    const currentSession = sessionRef.current;
+    const untriedIdx = findNextPlayableIndex(true);
+    const nextIdx = untriedIdx >= 0 ? untriedIdx : findNextPlayableIndex(false);
+    if (nextIdx < 0) return;
+
+    const videoPos = videoRef.current?.currentTime;
+    const pos =
+      videoPos != null && Number.isFinite(videoPos) && videoPos > 0
+        ? videoPos
+        : currentSession.startSecs ?? currentTimeRef.current;
+
+    setStreamError(null);
+    setLoadingStream(true);
+    onSessionChangeRef.current({
+      ...currentSession,
+      selectedLinkIndex: nextIdx,
+      startSecs: pos,
+    });
+  }, [findNextPlayableIndex]);
+
   useEffect(() => {
     setSubtitleDelayMs(settings.subtitleDelayMs ?? 0);
   }, [settings.subtitleDelayMs]);
@@ -144,12 +255,17 @@ export function VideoPlayer({
   // Resolve local proxy URLs for stream & subtitles
   useEffect(() => {
     let cancelled = false;
+    const attemptKey = `${session.episodeData}::${session.selectedLinkIndex}`;
+    activeAttemptKeyRef.current = attemptKey;
+
     if (!activeLink) {
+      setStreamSrc(null);
       setStreamError('No stream link selected.');
       setLoadingStream(false);
       return;
     }
 
+    setStreamSrc(null);
     setLoadingStream(true);
     setStreamError(null);
 
@@ -194,8 +310,7 @@ export function VideoPlayer({
       })
       .catch((err) => {
         if (cancelled) return;
-        setStreamError(extractErrorMessage(err));
-        setLoadingStream(false);
+        handleSourceFailure(attemptKey, extractErrorMessage(err));
       });
 
     return () => {
@@ -203,6 +318,9 @@ export function VideoPlayer({
     };
   }, [
     activeLink,
+    handleSourceFailure,
+    session.episodeData,
+    session.selectedLinkIndex,
     session.subtitles,
     settings.autoLoadSubtitles,
     settings.preferredLanguage,
@@ -213,6 +331,8 @@ export function VideoPlayer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !streamSrc || !activeLink) return;
+
+    const attemptKey = activeAttemptKeyRef.current;
 
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -244,8 +364,10 @@ export function VideoPlayer({
       hls.on(Hls.Events.MANIFEST_PARSED, applyInitialSeek);
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
-          setStreamError(`HLS playback error: ${data.details}`);
-          setLoadingStream(false);
+          handleSourceFailure(
+            attemptKey,
+            `HLS playback error: ${data.details}`,
+          );
         }
       });
     } else {
@@ -258,6 +380,10 @@ export function VideoPlayer({
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
+      } else if (video) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -481,6 +607,10 @@ export function VideoPlayer({
         notify('No stream links found for next episode', 'error');
         return;
       }
+      const bestIdx = pickBestStreamIndex(
+        sortedLinks,
+        settings.preferredQuality,
+      );
       onSessionChange({
         ...session,
         episodeData: nextEp.data,
@@ -490,7 +620,7 @@ export function VideoPlayer({
         episode: nextEp.episode ?? null,
         links: sortedLinks,
         subtitles: res.subtitles ?? [],
-        selectedLinkIndex: 0,
+        selectedLinkIndex: bestIdx >= 0 ? bestIdx : 0,
         startSecs: 0,
         currentEpisodeIndex: nextIdx,
       });
@@ -499,7 +629,7 @@ export function VideoPlayer({
     } finally {
       setNextEpBusy(false);
     }
-  }, [notify, onSessionChange, persistProgress, session]);
+  }, [notify, onSessionChange, persistProgress, session, settings.preferredQuality]);
 
   const handleOpenExternal = async () => {
     if (!activeLink) return;
@@ -563,6 +693,18 @@ export function VideoPlayer({
     [settings.subtitleBgColor, settings.subtitleBgOpacity],
   );
 
+  const hasAlternativeSource = useMemo(() => {
+    for (let i = 0; i < session.links.length; i += 1) {
+      if (
+        i !== session.selectedLinkIndex &&
+        isPlayableStreamLink(session.links[i])
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }, [session.links, session.selectedLinkIndex]);
+
   const objectFitClass =
     resizeMode === 'cover'
       ? 'object-cover'
@@ -603,6 +745,16 @@ export function VideoPlayer({
           onDurationChange={(e) => setDuration(e.currentTarget.duration)}
           onWaiting={() => setLoadingStream(true)}
           onPlaying={() => setLoadingStream(false)}
+          onError={(e) => {
+            if (!streamSrcRef.current) return;
+            const mediaErr = e.currentTarget.error;
+            const msg = mediaErr?.message
+              ? `Video playback error: ${mediaErr.message}`
+              : mediaErr?.code
+              ? `Video playback error (code ${mediaErr.code})`
+              : 'Video playback failed for this source.';
+            handleSourceFailure(activeAttemptKeyRef.current, msg);
+          }}
           className={`cs-theater-video h-full w-full ${objectFitClass}`}
         >
           {subtitleUrls.map((sub, idx) => (
@@ -655,11 +807,27 @@ export function VideoPlayer({
           >
             <p className="text-sm font-semibold text-red-300">Playback Error</p>
             <p className="mt-1.5 text-xs text-slate-300">{streamError}</p>
-            <div className="mt-4 flex justify-center gap-2">
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              {hasAlternativeSource && (
+                <button
+                  type="button"
+                  onClick={handleTryNextSource}
+                  className="rounded-full bg-[var(--accent-brand)] px-4 py-1.5 text-xs font-semibold text-[#14171C] hover:bg-[var(--accent-brand-hover)]"
+                >
+                  Try Next Source
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setActiveDrawer('sources')}
-                className="rounded-full bg-[var(--accent-brand)] px-4 py-1.5 text-xs font-semibold text-[#14171C] hover:bg-[var(--accent-brand-hover)]"
+                onClick={() => {
+                  setActiveDrawer('sources');
+                  revealHud();
+                }}
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold ${
+                  hasAlternativeSource
+                    ? 'border border-white/15 bg-white/10 text-white hover:bg-white/20'
+                    : 'bg-[var(--accent-brand)] text-[#14171C] hover:bg-[var(--accent-brand-hover)]'
+                }`}
               >
                 Switch Source
               </button>
@@ -987,6 +1155,8 @@ export function VideoPlayer({
                     type="button"
                     onClick={() => {
                       const pos = videoRef.current?.currentTime ?? currentTime;
+                      setStreamError(null);
+                      setLoadingStream(true);
                       onSessionChange({
                         ...session,
                         selectedLinkIndex: idx,

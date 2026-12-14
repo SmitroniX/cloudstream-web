@@ -89,13 +89,27 @@ npm run dev
 cargo run -p cloudstream-desktop
 ```
 
-### 4. Build Release Installers
-Build the frontend bundle and native platform packages (`nsis`/`msi` on Windows, `.deb`/AppImage on Linux under `target/release/bundle/`):
+### 4. Build Standalone Release Installers & Portable Bundles (Bundled JRE)
+Use the release packaging scripts to build `cs3-runtime-all.jar`, generate a minimized `jlink` JRE in `src-tauri/resources/jre/`, compile the release app (with DevTools stripped), and produce both platform installers (`target/release/bundle/`) and a ready-to-run portable folder (`dist-portable/`). End users running the packaged release do **not** need Java installed separately.
 
-```bash
-npm run build
-npx @tauri-apps/cli@2 build
+**Windows (PowerShell):**
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1
 ```
+Produces:
+- Portable folder: `dist-portable/CloudStreamDesktop/cloudstream-desktop.exe` (with `resources/jre/` and `resources/cs3-runtime-all.jar`)
+- Installers (when NSIS/WiX are available): `target/release/bundle/nsis/*.exe` and `target/release/bundle/msi/*.msi`
+
+**Linux:**
+```bash
+chmod +x scripts/build-release.sh
+./scripts/build-release.sh
+```
+Produces:
+- Portable folder: `dist-portable/CloudStreamDesktop-linux/cloudstream-desktop` (with `resources/jre/` and `resources/cs3-runtime-all.jar`)
+- Packages: `target/release/bundle/deb/*.deb` and `target/release/bundle/appimage/*.AppImage`
+
+> **Java Discovery Priority:** At runtime, CloudStream Desktop checks (1) explicit **Settings → Java Path**, (2) bundled JRE in Tauri `resource_dir`, (3) executable-adjacent `resources/jre/` or `jre/`, (4) `JAVA_HOME`, and (5) `PATH` / standard system JDK directories.
 
 ---
 

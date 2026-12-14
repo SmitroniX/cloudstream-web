@@ -14,7 +14,6 @@ import kotlinx.coroutines.launch
 object Coroutines {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @JvmStatic
     fun main(work: suspend () -> Unit): Job = scope.launch {
         try {
             work()
@@ -23,7 +22,6 @@ object Coroutines {
         }
     }
 
-    @JvmStatic
     fun ioSafe(work: suspend () -> Unit): Job = scope.launch(Dispatchers.IO) {
         try {
             work()
@@ -32,7 +30,6 @@ object Coroutines {
         }
     }
 
-    @JvmStatic
     fun runOnMainThread(work: () -> Unit) {
         try {
             work()

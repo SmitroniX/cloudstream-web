@@ -6,10 +6,9 @@ import android.widget.Toast
 object CommonActivity {
     private val stubActivity: Activity by lazy { MainActivity() }
 
-    @JvmStatic
-    fun getActivity(): Activity? = stubActivity
+    var activity: Activity? = null
+        get() = field ?: stubActivity
 
-    @JvmStatic
     @JvmOverloads
     fun showToast(message: String?, duration: Int? = Toast.LENGTH_SHORT) {
         if (!message.isNullOrBlank()) {
@@ -17,13 +16,11 @@ object CommonActivity {
         }
     }
 
-    @JvmStatic
     @JvmOverloads
     fun showToast(act: Activity?, message: String?, duration: Int? = Toast.LENGTH_SHORT) {
         showToast(message, duration)
     }
 
-    @JvmStatic
     @JvmOverloads
     fun showToast(act: Activity?, message: Int, duration: Int? = Toast.LENGTH_SHORT) {
         val text = act?.getString(message)?.takeIf { it.isNotBlank() } ?: "res:$message"

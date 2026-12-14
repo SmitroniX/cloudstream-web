@@ -5,6 +5,7 @@ import {
   Clock,
   Download,
   Film,
+  Layers,
   Loader2,
   Play,
   Star,
@@ -58,6 +59,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
     episode?: number | null;
     currentEpisodeIndex?: number;
     startSecs?: number;
+    autoPlayIfBuiltin?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -157,7 +159,11 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
     }
   };
 
-  const openEpisodeExtractor = (ep: Episode, idxInAll: number) => {
+  const openEpisodeExtractor = (
+    ep: Episode,
+    idxInAll: number,
+    autoPlayIfBuiltin = true,
+  ) => {
     const prog = progressMap.get(ep.data);
     setExtractorTarget({
       episodeData: ep.data,
@@ -168,6 +174,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
       episode: ep.episode ?? null,
       currentEpisodeIndex: idxInAll,
       startSecs: prog?.positionSecs ?? 0,
+      autoPlayIfBuiltin,
     });
   };
 
@@ -322,6 +329,28 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                   </button>
                 ) : null}
 
+                {(movieData || details.episodes.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (movieData) {
+                        setExtractorTarget({
+                          episodeData: movieData,
+                          episodeName: null,
+                          startSecs: movieProg?.positionSecs ?? 0,
+                          autoPlayIfBuiltin: false,
+                        });
+                      } else if (details.episodes.length > 0) {
+                        openEpisodeExtractor(details.episodes[0], 0, false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[var(--bg-control)] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--bg-control-hover)]"
+                  >
+                    <Layers className="h-4 w-4" />
+                    Sources
+                  </button>
+                )}
+
                 {/* Library Status Selector */}
                 <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-[var(--bg-control)] px-3.5 py-2">
                   <Bookmark
@@ -451,7 +480,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => openEpisodeExtractor(ep, idxInAll)}
+                        onClick={() => openEpisodeExtractor(ep, idxInAll, true)}
                         title="Play Episode"
                         className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent-brand)] text-[#14171C] transition-colors hover:bg-[var(--accent-brand-hover)]"
                       >
@@ -459,8 +488,8 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => openEpisodeExtractor(ep, idxInAll)}
-                        title="Extract / Download"
+                        onClick={() => openEpisodeExtractor(ep, idxInAll, false)}
+                        title="Sources & Download"
                         className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-control)] text-white transition-colors hover:bg-[var(--bg-control-hover)]"
                       >
                         <Download className="h-4 w-4" />
@@ -505,6 +534,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
           episodes={details.episodes}
           currentEpisodeIndex={extractorTarget.currentEpisodeIndex}
           startSecs={extractorTarget.startSecs}
+          autoPlayIfBuiltin={extractorTarget.autoPlayIfBuiltin}
           onClose={() => setExtractorTarget(null)}
         />
       )}

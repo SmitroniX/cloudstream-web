@@ -491,7 +491,7 @@ class RuntimeTests {
 
         com.lagradost.api.Log.d("CompatTest", "debug ok")
         com.lagradost.cloudstream3.CommonActivity.showToast("Toast ok")
-        assertNotNull(com.lagradost.cloudstream3.CommonActivity.getActivity())
+        assertNotNull(com.lagradost.cloudstream3.CommonActivity.activity)
 
         val sub1 = com.lagradost.cloudstream3.SubtitleFile("English", "https://example.com/en.srt")
         val sub2 = com.lagradost.cloudstream3.SubtitleFile("English", "https://example.com/en.zip", true)
@@ -626,6 +626,64 @@ class RuntimeTests {
             }
         } finally {
             loader.unloadAll()
+        }
+    }
+
+    @Test
+    fun testTopLevelObjectsExposeNonStaticInstanceMethods() {
+        val commonActCls = com.lagradost.cloudstream3.CommonActivity::class.java
+        val commonActInstance = commonActCls.getField("INSTANCE").get(null)
+        assertNotNull(commonActInstance)
+        val getActivityMethod = commonActCls.getMethod("getActivity")
+        val setActivityMethod = commonActCls.getMethod("setActivity", android.app.Activity::class.java)
+        assertFalse(java.lang.reflect.Modifier.isStatic(getActivityMethod.modifiers), "CommonActivity.getActivity must be non-static")
+        assertFalse(java.lang.reflect.Modifier.isStatic(setActivityMethod.modifiers), "CommonActivity.setActivity must be non-static")
+        assertNotNull(getActivityMethod.invoke(commonActInstance))
+        assertNotNull(com.lagradost.cloudstream3.CommonActivity.activity)
+
+        val customAct = android.app.Activity()
+        try {
+            setActivityMethod.invoke(commonActInstance, customAct)
+            assertEquals(customAct, getActivityMethod.invoke(commonActInstance))
+        } finally {
+            setActivityMethod.invoke(commonActInstance, null)
+        }
+
+        val appUtilsCls = com.lagradost.cloudstream3.utils.AppUtils::class.java
+        val appUtilsInstance = appUtilsCls.getField("INSTANCE").get(null)
+        assertNotNull(appUtilsInstance)
+        val toJsonMethod = appUtilsCls.getMethod("toJson", Any::class.java)
+        assertFalse(java.lang.reflect.Modifier.isStatic(toJsonMethod.modifiers), "AppUtils.toJson must be non-static")
+        val jsonOut = toJsonMethod.invoke(appUtilsInstance, mapOf("ok" to true)) as String
+        assertEquals("""{"ok":true}""", jsonOut)
+        assertEquals("""{"k":"v"}""", com.lagradost.cloudstream3.utils.AppUtils.toJson(mapOf("k" to "v")))
+
+        val mainThreadResult = kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                Thread.currentThread().name
+            }
+        }
+        assertTrue(mainThreadResult.startsWith("cs3-main"), "Expected cs3-main thread, got: $mainThreadResult")
+
+        val objectClasses = listOf(
+            com.lagradost.api.Log::class.java,
+            com.lagradost.cloudstream3.CommonActivity::class.java,
+            com.lagradost.cloudstream3.ui.settings.Globals::class.java,
+            com.lagradost.cloudstream3.utils.AppUtils::class.java,
+            com.lagradost.cloudstream3.utils.Coroutines::class.java,
+            com.lagradost.cloudstream3.utils.DataStore::class.java,
+            com.lagradost.cloudstream3.utils.StringUtils::class.java,
+            com.lagradost.cloudstream3.utils.SubtitleHelper::class.java
+        )
+        for (cls in objectClasses) {
+            for (m in cls.declaredMethods) {
+                if (!m.isSynthetic && !m.name.contains('$')) {
+                    assertFalse(
+                        java.lang.reflect.Modifier.isStatic(m.modifiers),
+                        "${cls.name}.${m.name} must not be static on top-level Kotlin object"
+                    )
+                }
+            }
         }
     }
 }

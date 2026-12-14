@@ -249,7 +249,8 @@ impl AppState {
             }
         }
 
-        let jar_path = resolve_jar_path(app_handle)
+        let effective_handle = app_handle.or(Some(&self.app_handle));
+        let jar_path = resolve_jar_path(effective_handle)
             .or_else(|| self.resolved_jar_path.try_read().ok().and_then(|g| g.clone()));
 
         {
@@ -265,7 +266,8 @@ impl AppState {
         };
 
         let settings = self.db.get_settings().unwrap_or_default();
-        let config = BridgeConfig::from_settings(&settings);
+        let mut config = BridgeConfig::from_settings(&settings);
+        config.bundled_java_path = resolve_bundled_java_path(effective_handle);
 
         match SidecarBridge::start_with_config(
             jar_path.clone(),
@@ -440,6 +442,7 @@ pub fn resolve_jar_path(app_handle: Option<&AppHandle>) -> Option<PathBuf> {
 
     if let Some(handle) = app_handle {
         if let Ok(res_dir) = handle.path().resource_dir() {
+            candidates.push(res_dir.join("resources").join("cs3-runtime-all.jar"));
             candidates.push(res_dir.join("cs3-runtime-all.jar"));
             candidates.push(res_dir.join("_up_").join("cs3-runtime").join("build").join("libs").join("cs3-runtime-all.jar"));
             candidates.push(res_dir.join("cs3-runtime").join("build").join("libs").join("cs3-runtime-all.jar"));
@@ -464,6 +467,43 @@ pub fn resolve_jar_path(app_handle: Option<&AppHandle>) -> Option<PathBuf> {
             .join("libs")
             .join("cs3-runtime-all.jar"),
     );
+
+    for path in candidates {
+        if path.is_file() {
+            return path.canonicalize().ok().or(Some(path));
+        }
+    }
+
+    None
+}
+
+/// Resolves the bundled JRE `java` executable from Tauri's `resource_dir` or executable-adjacent
+/// `resources/jre` / `jre` directories.
+pub fn resolve_bundled_java_path(app_handle: Option<&AppHandle>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let bin_names: &[&str] = if cfg!(windows) {
+        &["java.exe", "java"]
+    } else {
+        &["java"]
+    };
+
+    if let Some(handle) = app_handle {
+        if let Ok(res_dir) = handle.path().resource_dir() {
+            for bin in bin_names {
+                candidates.push(res_dir.join("resources").join("jre").join("bin").join(bin));
+                candidates.push(res_dir.join("jre").join("bin").join(bin));
+            }
+        }
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for bin in bin_names {
+                candidates.push(exe_dir.join("resources").join("jre").join("bin").join(bin));
+                candidates.push(exe_dir.join("jre").join("bin").join(bin));
+            }
+        }
+    }
 
     for path in candidates {
         if path.is_file() {

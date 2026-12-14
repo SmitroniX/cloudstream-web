@@ -78,6 +78,29 @@ jobs:
         shell: pwsh
         run: .\gradlew.bat test fatJar
 
+      - name: Stage minimized JRE and runtime JAR (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rm -rf src-tauri/resources/jre
+          mkdir -p src-tauri/resources
+          "$JAVA_HOME/bin/jlink" \
+            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported \
+            --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
+            --output src-tauri/resources/jre
+          cp cs3-runtime/build/libs/cs3-runtime-all.jar src-tauri/resources/cs3-runtime-all.jar
+
+      - name: Stage minimized JRE and runtime JAR (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          if (Test-Path src-tauri/resources/jre) { Remove-Item -Recurse -Force src-tauri/resources/jre }
+          New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
+          & "$env:JAVA_HOME\bin\jlink.exe" `
+            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported `
+            --strip-debug --no-man-pages --no-header-files --compress=zip-6 `
+            --output src-tauri/resources/jre
+          Copy-Item -Force cs3-runtime/build/libs/cs3-runtime-all.jar src-tauri/resources/cs3-runtime-all.jar
+
       - name: Install frontend dependencies and build UI
         run: |
           npm ci
@@ -92,7 +115,27 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tauriScript: npx --yes @tauri-apps/cli@2
-          args: --verbose
+          args: --verbose --ignore-version-mismatches
+
+      - name: Assemble portable release folder (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rm -rf dist-portable/CloudStreamDesktop-linux
+          mkdir -p dist-portable/CloudStreamDesktop-linux/resources
+          cp target/release/cloudstream-desktop dist-portable/CloudStreamDesktop-linux/cloudstream-desktop
+          chmod +x dist-portable/CloudStreamDesktop-linux/cloudstream-desktop
+          cp src-tauri/resources/cs3-runtime-all.jar dist-portable/CloudStreamDesktop-linux/resources/cs3-runtime-all.jar
+          cp -a src-tauri/resources/jre dist-portable/CloudStreamDesktop-linux/resources/jre
+
+      - name: Assemble portable release folder (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          if (Test-Path dist-portable/CloudStreamDesktop) { Remove-Item -Recurse -Force dist-portable/CloudStreamDesktop }
+          New-Item -ItemType Directory -Force -Path dist-portable/CloudStreamDesktop/resources | Out-Null
+          Copy-Item -Force target/release/cloudstream-desktop.exe dist-portable/CloudStreamDesktop/cloudstream-desktop.exe
+          Copy-Item -Force src-tauri/resources/cs3-runtime-all.jar dist-portable/CloudStreamDesktop/resources/cs3-runtime-all.jar
+          Copy-Item -Recurse -Force src-tauri/resources/jre dist-portable/CloudStreamDesktop/resources/jre
 
       - name: Upload bundle artifacts
         uses: actions/upload-artifact@v4
@@ -103,4 +146,5 @@ jobs:
             target/release/bundle/msi/*.msi
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
+            dist-portable/**
           if-no-files-found: warn

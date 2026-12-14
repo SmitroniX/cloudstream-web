@@ -5,18 +5,14 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
 object StringUtils {
-    @JvmStatic
     fun String.encodeUri(): String = URLEncoder.encode(this, StandardCharsets.UTF_8.name())
 
-    @JvmStatic
     fun String.decodeUri(): String = URLDecoder.decode(this, StandardCharsets.UTF_8.name())
 
-    @JvmStatic
     fun String.capitalizeFirst(): String = replaceFirstChar {
         if (it.isLowerCase()) it.titlecase() else it.toString()
     }
 
-    @JvmStatic
     fun readableTime(seconds: Long): String {
         val h = seconds / 3600
         val m = (seconds % 3600) / 60
@@ -24,7 +20,6 @@ object StringUtils {
         return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
     }
 
-    @JvmStatic
     fun splitQuery(query: String?): Map<String, List<String>> {
         if (query.isNullOrBlank()) return emptyMap()
         val result = linkedMapOf<String, MutableList<String>>()

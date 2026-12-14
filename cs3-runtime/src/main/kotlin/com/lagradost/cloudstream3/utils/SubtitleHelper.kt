@@ -46,19 +46,16 @@ object SubtitleHelper {
         Language639("Persian", "fa", "per")
     )
 
-    @JvmStatic
     fun fromTwoLettersToLanguage(code: String?): String? {
         val norm = code?.trim()?.lowercase()?.substringBefore('-')?.substringBefore('_') ?: return null
         return languages.firstOrNull { it.iso639_1 == norm }?.languageName
     }
 
-    @JvmStatic
     fun fromThreeLettersToLanguage(code: String?): String? {
         val norm = code?.trim()?.lowercase() ?: return null
         return languages.firstOrNull { it.iso639_2 == norm }?.languageName
     }
 
-    @JvmStatic
     @JvmOverloads
     fun fromLanguageToTwoLetters(lang: String?, isTwo: Boolean = true): String? {
         val norm = lang?.trim()?.lowercase() ?: return null
@@ -70,7 +67,6 @@ object SubtitleHelper {
         return if (isTwo) match.iso639_1 else match.iso639_2
     }
 
-    @JvmStatic
     fun fromLanguageToTagIETF(lang: String?): String? {
         val norm = lang?.trim()?.lowercase() ?: return null
         return languages.firstOrNull {
@@ -81,7 +77,6 @@ object SubtitleHelper {
         }?.ietf
     }
 
-    @JvmStatic
     fun fromCodeToLangTagIETF(code: String?): String? {
         val norm = code?.trim()?.lowercase() ?: return null
         return languages.firstOrNull {
@@ -89,7 +84,6 @@ object SubtitleHelper {
         }?.ietf ?: norm.takeIf { it.isNotEmpty() }
     }
 
-    @JvmStatic
     fun getFlagFromIso(iso: String?): String? {
         val norm = iso?.trim()?.uppercase() ?: return null
         if (norm.length != 2 || norm.any { it !in 'A'..'Z' }) return null

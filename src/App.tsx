@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { StreamExtractorModal } from './components/StreamExtractorModal';
@@ -108,6 +109,8 @@ function AppShell() {
           episodeName={resumeTarget.episodeName}
           season={resumeTarget.season}
           episode={resumeTarget.episode}
+          episodes={resumeTarget.episodes}
+          currentEpisodeIndex={resumeTarget.currentEpisodeIndex}
           startSecs={resumeTarget.startSecs}
           onClose={closeResumeModal}
         />
@@ -127,6 +130,31 @@ function AppShell() {
 }
 
 export function App() {
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toUpperCase();
+      if (
+        e.key === 'F12' ||
+        ((e.ctrlKey || e.metaKey) &&
+          e.shiftKey &&
+          (key === 'I' || key === 'J' || key === 'C')) ||
+        ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'U')
+      ) {
+        e.preventDefault();
+      }
+    };
+
+    window.addEventListener('contextmenu', onContextMenu, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('contextmenu', onContextMenu, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, []);
+
   return (
     <AppProvider>
       <AppShell />

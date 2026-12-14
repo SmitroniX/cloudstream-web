@@ -156,6 +156,8 @@ export function HomePage() {
           episodeName: ep?.name ?? null,
           season: ep?.season ?? null,
           episode: ep?.episode ?? null,
+          episodes: details.movieData ? undefined : details.episodes,
+          currentEpisodeIndex: details.movieData ? undefined : 0,
           startSecs: 0,
         });
       } else {
