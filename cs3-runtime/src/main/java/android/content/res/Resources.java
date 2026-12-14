@@ -1,5 +1,6 @@
 package android.content.res;
 
+import android.util.DisplayMetrics;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.util.HashMap;
@@ -45,5 +46,9 @@ public class Resources {
 
     public String getResourceName(int resid) {
         return "resource_" + resid;
+    }
+
+    public DisplayMetrics getDisplayMetrics() {
+        return new DisplayMetrics();
     }
 }

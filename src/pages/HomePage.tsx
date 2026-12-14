@@ -1,28 +1,34 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  ChevronLeft,
   ChevronRight,
+  Heart,
   Loader2,
   Play,
   Puzzle,
   RefreshCw,
-  Sparkles,
+  Star,
 } from 'lucide-react';
 import * as api from '../api/tauri';
 import { MediaCard } from '../components/MediaCard';
 import { ProxiedImage } from '../components/ProxiedImage';
-import { StreamExtractorModal } from '../components/StreamExtractorModal';
 import { useApp } from '../context/AppContext';
-import type { HomePageSection, SearchItem, WatchProgress } from '../types/cloudstream';
-import { extractErrorMessage, formatDuration } from '../utils/format';
+import type { HomePageSection, SearchItem } from '../types/cloudstream';
+import { extractErrorMessage } from '../utils/format';
 
 export function HomePage() {
   const {
     activeProvider,
     providers,
-    watchHistory,
+    settings,
+    library,
+    toggleLibraryBookmark,
     openMediaDetails,
+    openResumeModal,
     setActiveTab,
+    homeRefreshNonce,
+    refreshRuntimeAndProviders,
     notify,
   } = useApp();
 
@@ -33,18 +39,12 @@ export function HomePage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [heroBusy, setHeroBusy] = useState(false);
+  const [heroIndex, setHeroIndex] = useState(0);
+  const [heroHovered, setHeroHovered] = useState(false);
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [refreshingManual, setRefreshingManual] = useState(false);
 
-  const [resumeTarget, setResumeTarget] = useState<{
-    apiName: string;
-    mediaUrl: string;
-    title: string;
-    posterUrl?: string | null;
-    episodeData: string;
-    episodeName?: string | null;
-    season?: number | null;
-    episode?: number | null;
-    startSecs: number;
-  } | null>(null);
+  const categoryScrollRef = useRef<HTMLDivElement>(null);
 
   const loadHomePage = useCallback(
     async (providerName: string, pageNum: number, append: boolean) => {
@@ -89,13 +89,56 @@ export function HomePage() {
     [],
   );
 
+  // Auto-fetch when activeProvider changes or when plugins-loaded / refresh fires
   useEffect(() => {
+    setSelectedCategory('All');
+    setHeroIndex(0);
     loadHomePage(activeProvider, 1, false);
-  }, [activeProvider, loadHomePage]);
+  }, [activeProvider, homeRefreshNonce, loadHomePage]);
 
-  const heroItem: SearchItem | undefined = sections
-    .flatMap((s) => s.items)
-    .find((item) => item.posterUrl);
+  const heroSlides = useMemo(() => {
+    const seen = new Set<string>();
+    const list: SearchItem[] = [];
+    for (const sec of sections) {
+      for (const item of sec.items) {
+        if (!item.posterUrl || seen.has(item.url)) continue;
+        seen.add(item.url);
+        list.push(item);
+        if (list.length >= 6) return list;
+      }
+    }
+    return list;
+  }, [sections]);
+
+  useEffect(() => {
+    if (heroIndex >= heroSlides.length && heroSlides.length > 0) {
+      setHeroIndex(0);
+    }
+  }, [heroIndex, heroSlides.length]);
+
+  // Auto-rotate hero spotlight via settings.heroAutoRotateSecs
+  useEffect(() => {
+    const secs = settings.heroAutoRotateSecs;
+    if (!secs || secs <= 0 || heroSlides.length <= 1 || heroHovered) return;
+    const id = window.setInterval(() => {
+      setHeroIndex((idx) => (idx + 1) % heroSlides.length);
+    }, secs * 1000);
+    return () => window.clearInterval(id);
+  }, [heroSlides.length, heroHovered, settings.heroAutoRotateSecs]);
+
+  const handleManualRefresh = async () => {
+    if (refreshingManual) return;
+    setRefreshingManual(true);
+    try {
+      await api.refreshProviders().catch(() => []);
+      await refreshRuntimeAndProviders();
+      if (activeProvider) {
+        await loadHomePage(activeProvider, 1, false);
+      }
+    } finally {
+      setRefreshingManual(false);
+    }
+  };
 
   const handleHeroPlay = async (item: SearchItem) => {
     setHeroBusy(true);
@@ -104,7 +147,7 @@ export function HomePage() {
       const data = details.movieData || details.episodes[0]?.data;
       if (data) {
         const ep = details.episodes[0];
-        setResumeTarget({
+        openResumeModal({
           apiName: details.apiName,
           mediaUrl: details.url,
           title: details.name,
@@ -126,39 +169,50 @@ export function HomePage() {
     }
   };
 
-  const handleResumeProgress = (wp: WatchProgress) => {
-    setResumeTarget({
-      apiName: wp.apiName,
-      mediaUrl: wp.mediaUrl,
-      title: wp.title,
-      posterUrl: wp.posterUrl,
-      episodeData: wp.episodeData,
-      episodeName: wp.episodeName,
-      season: wp.season,
-      episode: wp.episode,
-      startSecs: wp.positionSecs,
-    });
+  const scrollCategoryBar = (direction: 'left' | 'right') => {
+    const el = categoryScrollRef.current;
+    if (!el) return;
+    const offset = direction === 'left' ? -240 : 240;
+    el.scrollBy({ left: offset, behavior: 'smooth' });
   };
+
+  const categories = useMemo(
+    () => ['All', ...sections.map((s) => s.name)],
+    [sections],
+  );
+
+  const visibleSections = useMemo(() => {
+    if (selectedCategory === 'All') return sections;
+    return sections.filter((s) => s.name === selectedCategory);
+  }, [sections, selectedCategory]);
+
+  const gridColsClass =
+    settings.posterSize === 'compact'
+      ? 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8'
+      : settings.posterSize === 'large'
+      ? 'grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5'
+      : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6';
 
   if (providers.length === 0) {
     return (
       <div className="flex h-full items-center justify-center p-6">
-        <div className="max-w-lg rounded-2xl border border-white/[0.08] bg-[#11141D] p-8 text-center shadow-2xl">
-          <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-500/15 text-blue-400 border border-blue-400/20">
+        <div className="max-w-lg rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] p-8 text-center shadow-2xl">
+          <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
             <Puzzle className="h-7 w-7" />
           </div>
-          <h1 className="text-xl font-semibold text-white">
+          <h1 className="text-xl font-bold text-white">
             No CloudStream Extensions Loaded
           </h1>
-          <p className="mt-2.5 text-sm leading-relaxed text-slate-400">
-            Add a CloudStream repository URL (<code className="text-blue-300">repo.json</code>) or import a local{' '}
-            <code className="text-blue-300">.cs3</code> extension file to start browsing movies, series, and anime.
+          <p className="mt-2.5 text-sm leading-relaxed text-[var(--text-secondary)]">
+            Add a CloudStream repository (<code className="text-[var(--accent-brand)]">cloudstreamrepo://...</code> or{' '}
+            <code className="text-[var(--accent-brand)]">repo.json</code>) or import a local{' '}
+            <code className="text-[var(--accent-brand)]">.cs3</code> extension to start browsing movies, series, and anime.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
               onClick={() => setActiveTab('extensions')}
-              className="inline-flex items-center gap-2 rounded-xl bg-blue-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-500/25 transition-colors hover:bg-blue-400"
+              className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-6 py-2.5 text-sm font-semibold text-[#14171C] shadow-lg transition-colors hover:bg-[var(--accent-brand-hover)]"
             >
               Open Extensions Manager
               <ArrowRight className="h-4 w-4" />
@@ -169,165 +223,279 @@ export function HomePage() {
     );
   }
 
+  const currentHero = heroSlides[heroIndex];
+  const peekOne =
+    heroSlides.length > 1
+      ? heroSlides[(heroIndex + 1) % heroSlides.length]
+      : undefined;
+  const peekTwo =
+    heroSlides.length > 2
+      ? heroSlides[(heroIndex + 2) % heroSlides.length]
+      : undefined;
+
+  const isHeroBookmarked = currentHero
+    ? library.some(
+        (l) => l.apiName === currentHero.apiName && l.url === currentHero.url,
+      )
+    : false;
+
   return (
-    <div className="h-full overflow-y-auto px-6 py-5 space-y-8">
-      {/* Hero Banner */}
-      {heroItem && (
-        <section className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#11141D]">
-          <div className="absolute inset-0">
-            <ProxiedImage
-              src={heroItem.posterUrl}
-              referer={heroItem.posterHeaders?.Referer ?? heroItem.posterHeaders?.referer}
-              alt={heroItem.name}
-              className="h-full w-full object-cover opacity-35 blur-sm scale-105"
-            />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#090B10] via-[#090B10]/85 to-transparent" />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-transparent to-transparent" />
-          </div>
-
-          <div className="relative flex flex-col gap-6 p-6 md:flex-row md:items-end md:p-8 min-h-[260px]">
-            <div className="hidden sm:block h-44 w-28 shrink-0 overflow-hidden rounded-xl border border-white/15 shadow-2xl">
-              <ProxiedImage
-                src={heroItem.posterUrl}
-                referer={heroItem.posterHeaders?.Referer ?? heroItem.posterHeaders?.referer}
-                alt={heroItem.name}
-                className="h-full w-full object-cover"
-              />
+    <div className="h-full overflow-y-auto px-6 pt-2 pb-8 space-y-6">
+      {/* Stacked Peeking Hero Spotlight Carousel */}
+      {currentHero && (
+        <section
+          onMouseEnter={() => setHeroHovered(true)}
+          onMouseLeave={() => setHeroHovered(false)}
+          className="space-y-2.5"
+        >
+          {/* Top-right Pagination Dots */}
+          {heroSlides.length > 1 && (
+            <div className="flex items-center justify-end gap-1.5 pr-2">
+              {heroSlides.map((slide, idx) => (
+                <button
+                  key={`${slide.url}-${idx}`}
+                  type="button"
+                  aria-label={`Show spotlight ${idx + 1}`}
+                  onClick={() => setHeroIndex(idx)}
+                  className={`h-1.5 rounded-full transition-all ${
+                    idx === heroIndex
+                      ? 'w-4 bg-white'
+                      : 'w-1.5 bg-white/30 hover:bg-white/60'
+                  }`}
+                />
+              ))}
             </div>
+          )}
 
-            <div className="flex-1 max-w-2xl">
-              <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-blue-400/25 bg-blue-500/15 px-2.5 py-0.5 text-[11px] font-medium text-blue-300">
-                <Sparkles className="h-3 w-3" />
-                Featured on {activeProvider}
-              </div>
-              <h1 className="text-2xl font-bold tracking-tight text-white md:text-3xl">
-                {heroItem.name}
-              </h1>
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-300">
-                <span className="rounded-md bg-white/10 px-2 py-0.5">
-                  {heroItem.tvType}
-                </span>
-                {heroItem.year && <span>{heroItem.year}</span>}
-                {heroItem.quality && (
-                  <span className="rounded-md bg-blue-500/20 px-2 py-0.5 text-blue-300">
-                    {heroItem.quality}
+          <div className="flex items-center gap-3.5">
+            {/* Primary Spotlight Card */}
+            <div className="relative h-[300px] sm:h-[330px] lg:h-[360px] min-w-0 flex-1 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-2xl ring-1 ring-white/[0.08]">
+              <ProxiedImage
+                src={currentHero.posterUrl}
+                referer={
+                  currentHero.posterHeaders?.Referer ??
+                  currentHero.posterHeaders?.referer
+                }
+                alt={currentHero.name}
+                className="h-full w-full object-cover transition-transform duration-700"
+              />
+
+              {/* Rich readability scrims */}
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/35" />
+              <div className="absolute inset-0 bg-gradient-to-r from-black/65 via-transparent to-transparent" />
+
+              {/* Top-left Frosted Metadata Pills */}
+              <div className="absolute top-4 left-5 flex flex-wrap items-center gap-2">
+                {currentHero.tvType && (
+                  <span className="rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md">
+                    {currentHero.tvType}
+                  </span>
+                )}
+                {currentHero.year && (
+                  <span className="rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md">
+                    {currentHero.year}
+                  </span>
+                )}
+                {settings.showQualityBadges && currentHero.quality && (
+                  <span className="rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md">
+                    {currentHero.quality}
+                  </span>
+                )}
+                {settings.showRatings &&
+                  currentHero.rating != null &&
+                  currentHero.rating > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-black/45 px-3 py-1 text-[11px] font-semibold text-white backdrop-blur-md">
+                      <Star className="h-3 w-3 fill-[#F5B82E] text-[#F5B82E]" />
+                      {currentHero.rating.toFixed(1)}
+                    </span>
+                  )}
+                {currentHero.dubStatus && (
+                  <span className="rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-[var(--accent-brand)] backdrop-blur-md">
+                    {currentHero.dubStatus}
                   </span>
                 )}
               </div>
-              <div className="mt-5 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={heroBusy}
-                  onClick={() => handleHeroPlay(heroItem)}
-                  className="inline-flex items-center gap-2 rounded-xl bg-blue-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-500/30 transition-colors hover:bg-blue-400 disabled:opacity-60"
-                >
-                  {heroBusy ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Play className="h-4 w-4 fill-current" />
-                  )}
-                  Play Now
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    openMediaDetails(heroItem.apiName, heroItem.url, heroItem)
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-4 py-2.5 text-sm font-medium text-slate-100 backdrop-blur-md transition-colors hover:bg-white/[0.12]"
-                >
-                  View Details
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
 
-      {/* Continue Watching Shelf */}
-      {watchHistory.length > 0 && (
-        <section>
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-base font-semibold tracking-tight text-white">
-              Continue Watching
-            </h2>
-            <button
-              type="button"
-              onClick={() => setActiveTab('library')}
-              className="text-xs font-medium text-blue-400 hover:text-blue-300"
-            >
-              View History
-            </button>
-          </div>
-          <div className="flex gap-4 overflow-x-auto pb-2">
-            {watchHistory.slice(0, 12).map((wp) => {
-              const pct =
-                wp.durationSecs > 0
-                  ? Math.min(100, Math.max(3, (wp.positionSecs / wp.durationSecs) * 100))
-                  : 0;
-              return (
-                <div
-                  key={wp.id}
-                  className="group relative w-[235px] shrink-0 overflow-hidden rounded-xl border border-white/[0.07] bg-[#11141D] transition-all hover:border-blue-400/40"
-                >
+              {/* Bottom-left Frosted Play Button + Title & Bottom-right Heart Toggle */}
+              <div className="absolute inset-x-5 bottom-5 flex items-end justify-between gap-4">
+                <div className="flex min-w-0 items-center gap-3.5">
                   <button
                     type="button"
-                    onClick={() => handleResumeProgress(wp)}
-                    className="relative block h-32 w-full overflow-hidden text-left"
+                    disabled={heroBusy}
+                    onClick={() => handleHeroPlay(currentHero)}
+                    title="Play Now"
+                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/25 text-white shadow-lg backdrop-blur-md transition-all hover:scale-105 hover:bg-white/35 disabled:opacity-60"
                   >
-                    <ProxiedImage
-                      src={wp.posterUrl}
-                      alt={wp.title}
-                      className="h-full w-full object-cover opacity-80 transition-transform duration-300 group-hover:scale-105"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#11141D] via-black/30 to-transparent" />
-                    <div className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity group-hover:opacity-100">
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-500 text-white shadow-lg">
-                        <Play className="h-4 w-4 fill-current pl-0.5" />
-                      </div>
-                    </div>
-                    <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[11px] font-medium text-slate-200">
-                      <span>{formatDuration(wp.positionSecs)}</span>
-                      {wp.durationSecs > 0 && (
-                        <span className="text-slate-400">
-                          {formatDuration(wp.durationSecs)}
-                        </span>
-                      )}
-                    </div>
-                    <div className="absolute inset-x-0 bottom-0 h-1 bg-white/10">
-                      <div
-                        className="h-full bg-blue-500"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
+                    {heroBusy ? (
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    ) : (
+                      <Play className="h-5 w-5 fill-current pl-0.5" />
+                    )}
                   </button>
+
                   <button
                     type="button"
-                    onClick={() => openMediaDetails(wp.apiName, wp.mediaUrl)}
-                    className="block w-full px-3 py-2.5 text-left"
+                    onClick={() =>
+                      openMediaDetails(
+                        currentHero.apiName,
+                        currentHero.url,
+                        currentHero,
+                      )
+                    }
+                    className="min-w-0 text-left group"
                   >
-                    <p className="truncate text-xs font-semibold text-slate-100 group-hover:text-blue-300">
-                      {wp.title}
-                    </p>
-                    <p className="mt-0.5 truncate text-[11px] text-slate-400">
-                      {wp.episodeName ?? wp.apiName}
+                    <h1 className="truncate text-lg font-bold tracking-tight text-white drop-shadow sm:text-2xl group-hover:text-[var(--accent-brand)] transition-colors">
+                      {currentHero.name}
+                    </h1>
+                    <p className="mt-0.5 flex items-center gap-2 text-xs text-white/75">
+                      <span>{currentHero.apiName}</span>
+                      <span>•</span>
+                      <span className="underline-offset-2 group-hover:underline">
+                        View details & episodes
+                      </span>
                     </p>
                   </button>
                 </div>
-              );
-            })}
+
+                <button
+                  type="button"
+                  onClick={() => toggleLibraryBookmark(currentHero)}
+                  title={
+                    isHeroBookmarked ? 'Remove from Favorites' : 'Save to Favorites'
+                  }
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full backdrop-blur-md transition-all hover:scale-105 ${
+                    isHeroBookmarked
+                      ? 'bg-[var(--accent-brand)] text-[#14171C]'
+                      : 'border border-white/25 bg-black/35 text-white hover:bg-white/20'
+                  }`}
+                >
+                  <Heart
+                    className={`h-4 w-4 ${isHeroBookmarked ? 'fill-current' : ''}`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* Stepped Peeking Cards on Right */}
+            {peekOne && (
+              <div className="hidden md:flex items-center gap-3 shrink-0 w-[190px] lg:w-[250px]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setHeroIndex((heroIndex + 1) % heroSlides.length)
+                  }
+                  title={`Next: ${peekOne.name}`}
+                  className="group relative h-[265px] lg:h-[310px] w-[135px] lg:w-[175px] shrink-0 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-xl ring-1 ring-white/[0.08] transition-all duration-300 hover:scale-[1.02] hover:ring-white/25"
+                >
+                  <ProxiedImage
+                    src={peekOne.posterUrl}
+                    referer={
+                      peekOne.posterHeaders?.Referer ??
+                      peekOne.posterHeaders?.referer
+                    }
+                    alt={peekOne.name}
+                    className="h-full w-full object-cover opacity-80 transition-opacity group-hover:opacity-100"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/20" />
+                  <span className="absolute bottom-3 left-3 right-3 truncate text-left text-xs font-semibold text-white/90">
+                    {peekOne.name}
+                  </span>
+                </button>
+
+                {peekTwo && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setHeroIndex((heroIndex + 2) % heroSlides.length)
+                    }
+                    title={`Preview: ${peekTwo.name}`}
+                    className="group relative h-[225px] lg:h-[265px] flex-1 min-w-[44px] overflow-hidden rounded-3xl bg-[var(--bg-card)] opacity-65 shadow-lg ring-1 ring-white/[0.06] transition-all duration-300 hover:opacity-95"
+                  >
+                    <ProxiedImage
+                      src={peekTwo.posterUrl}
+                      referer={
+                        peekTwo.posterHeaders?.Referer ??
+                        peekTwo.posterHeaders?.referer
+                      }
+                      alt={peekTwo.name}
+                      className="h-full w-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-black/25" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </section>
       )}
 
-      {/* Provider Sections */}
+      {/* Category / Section Pill Bar + Scroll & Refresh Controls */}
+      <div className="flex items-center gap-3">
+        <div
+          ref={categoryScrollRef}
+          className="no-scrollbar flex flex-1 items-center gap-2 overflow-x-auto py-0.5"
+        >
+          {categories.map((cat) => {
+            const active = selectedCategory === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setSelectedCategory(cat)}
+                className={`shrink-0 rounded-full px-4 py-2 text-[13px] transition-all ${
+                  active
+                    ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)] shadow-sm'
+                    : 'bg-[var(--bg-control)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
+                }`}
+              >
+                {cat}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => scrollCategoryBar('left')}
+            title="Scroll categories left"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollCategoryBar('right')}
+            title="Scroll categories right"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            disabled={loading || refreshingManual}
+            onClick={handleManualRefresh}
+            title="Refresh home feed"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-3.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${
+                loading || refreshingManual ? 'animate-spin text-[var(--accent-brand)]' : ''
+              }`}
+            />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Feed Content */}
       {loading ? (
-        <div className="flex flex-col items-center justify-center py-20 text-slate-400">
-          <Loader2 className="mb-3 h-7 w-7 animate-spin text-blue-400" />
+        <div className="flex flex-col items-center justify-center py-20 text-[var(--text-secondary)]">
+          <Loader2 className="mb-3 h-7 w-7 animate-spin text-[var(--accent-brand)]" />
           <p className="text-sm">Loading home feed from {activeProvider}...</p>
         </div>
       ) : error ? (
-        <div className="rounded-xl border border-red-500/25 bg-red-500/10 p-5 text-sm text-red-200">
+        <div className="rounded-2xl border border-red-500/25 bg-red-500/10 p-5 text-sm text-red-200">
           <div className="flex items-center justify-between gap-4">
             <div>
               <p className="font-semibold">Failed to load {activeProvider}</p>
@@ -336,27 +504,38 @@ export function HomePage() {
             <button
               type="button"
               onClick={() => loadHomePage(activeProvider, 1, false)}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-red-500/20 px-3 py-1.5 text-xs font-medium text-red-100 hover:bg-red-500/30"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-red-500/20 px-4 py-2 text-xs font-medium text-red-100 hover:bg-red-500/30"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               Retry
             </button>
           </div>
         </div>
+      ) : visibleSections.length === 0 ? (
+        <div className="rounded-2xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-10 text-center text-sm text-[var(--text-secondary)]">
+          No items returned by {activeProvider}. Try refreshing or switching providers.
+        </div>
       ) : (
         <div className="space-y-8">
-          {sections.map((section) => (
-            <section key={section.name}>
-              <div className="mb-3 flex items-center justify-between">
-                <h2 className="text-base font-semibold tracking-tight text-white">
-                  {section.name}
-                </h2>
-                <span className="text-xs text-slate-500">
-                  {section.items.length} items
-                </span>
-              </div>
-              {section.isHorizontal ? (
-                <div className="flex gap-4 overflow-x-auto pb-2">
+          {visibleSections.map((section) => (
+            <section key={section.name} className="space-y-3.5">
+              {selectedCategory === 'All' && (
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-bold tracking-tight text-white">
+                    {section.name}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory(section.name)}
+                    className="text-xs font-medium text-[var(--text-secondary)] hover:text-white"
+                  >
+                    See all ({section.items.length})
+                  </button>
+                </div>
+              )}
+
+              {section.isHorizontal && selectedCategory === 'All' ? (
+                <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
                   {section.items.map((item, idx) => (
                     <MediaCard
                       key={`${item.url}-${idx}`}
@@ -367,7 +546,7 @@ export function HomePage() {
                   ))}
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7">
+                <div className={`grid gap-4 ${gridColsClass}`}>
                   {section.items.map((item, idx) => (
                     <MediaCard
                       key={`${item.url}-${idx}`}
@@ -381,12 +560,12 @@ export function HomePage() {
           ))}
 
           {hasNext && (
-            <div className="flex justify-center pt-2 pb-6">
+            <div className="flex justify-center pt-2 pb-4">
               <button
                 type="button"
                 disabled={loadingMore}
                 onClick={() => loadHomePage(activeProvider, page + 1, true)}
-                className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#11141D] px-6 py-2.5 text-sm font-medium text-slate-200 transition-colors hover:border-blue-400/40 hover:bg-[#181C28] disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-control)] px-6 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--bg-control-hover)] disabled:opacity-50"
               >
                 {loadingMore && <Loader2 className="h-4 w-4 animate-spin" />}
                 Load More
@@ -394,21 +573,6 @@ export function HomePage() {
             </div>
           )}
         </div>
-      )}
-
-      {resumeTarget && (
-        <StreamExtractorModal
-          apiName={resumeTarget.apiName}
-          mediaUrl={resumeTarget.mediaUrl}
-          title={resumeTarget.title}
-          posterUrl={resumeTarget.posterUrl}
-          episodeData={resumeTarget.episodeData}
-          episodeName={resumeTarget.episodeName}
-          season={resumeTarget.season}
-          episode={resumeTarget.episode}
-          startSecs={resumeTarget.startSecs}
-          onClose={() => setResumeTarget(null)}
-        />
       )}
     </div>
   );

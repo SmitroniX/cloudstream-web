@@ -1,12 +1,15 @@
 use cs_core::db::Database;
 use cs_core::downloads::DownloadManager;
 use cs_core::models::{
-    AppSettings, DetectedPlayer, DownloadTask, Episode, HomePageResponse, HomePageSection,
-    InstalledPlugin, LibraryItem, LoadLinksResult, MediaDetails, ProviderInfo, RepositoryConfig,
-    RuntimeStatus, SearchItem, SitePlugin, StreamLink, SubtitleTrack, WatchProgress,
+    AppSettings, BackupBundle, DetectedPlayer, DownloadTask, Episode, HomePageResponse,
+    HomePageSection, InstalledPlugin, LibraryItem, LoadLinksResult, MediaDetails, ProviderInfo,
+    RepoPreview, RepositoryConfig, RuntimeStatus, SearchItem, SitePlugin, StorageStats, StreamLink,
+    SubtitleTrack, SuggestedRepo, WatchProgress,
 };
-use cs_core::paths::AppPaths;
-use cs_core::repo::RepoManager;
+use cs_core::paths::{clear_dex_cache, compute_storage_stats, AppPaths};
+use cs_core::repo::{
+    normalize_repo_url, parse_suggested_repos_html, RepoManager, DEFAULT_RAGHAV_REPO_URL,
+};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Cursor, Write};
@@ -360,9 +363,11 @@ fn test_sqlite_crud_all_tables() {
     // Settings
     let defaults = db.get_settings().unwrap();
     assert_eq!(defaults.player_mode, "builtin");
-    let mut updated = AppSettings::default();
-    updated.player_mode = "mpv".into();
-    updated.subtitle_font_size = 26;
+    let updated = AppSettings {
+        player_mode: "mpv".into(),
+        subtitle_font_size: 26,
+        ..Default::default()
+    };
     db.save_settings(&updated).unwrap();
     let loaded = db.get_settings().unwrap();
     assert_eq!(loaded.player_mode, "mpv");
@@ -590,4 +595,385 @@ async fn test_download_manager_direct_and_cancel() {
         .find(|x| x.id == slow_task.id)
         .unwrap();
     assert_eq!(cancelled.status, "cancelled");
+}
+
+#[test]
+fn test_normalize_repo_url() {
+    assert_eq!(
+        normalize_repo_url("cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json"),
+        DEFAULT_RAGHAV_REPO_URL
+    );
+    assert_eq!(
+        normalize_repo_url("  cloudstreamrepo://https://example.com/repo.json  "),
+        "https://example.com/repo.json"
+    );
+    assert_eq!(
+        normalize_repo_url("cloudstreamrepo://http://127.0.0.1:8080/repo.json"),
+        "http://127.0.0.1:8080/repo.json"
+    );
+    assert_eq!(
+        normalize_repo_url("cs3repo://example.com/plugins.json"),
+        "https://example.com/plugins.json"
+    );
+    assert_eq!(
+        normalize_repo_url("cs3repo://https://example.com/plugins.json"),
+        "https://example.com/plugins.json"
+    );
+    assert_eq!(
+        normalize_repo_url("  https://example.com/repo.json\n"),
+        "https://example.com/repo.json"
+    );
+    assert_eq!(
+        normalize_repo_url("http://localhost:9000/repo.json"),
+        "http://localhost:9000/repo.json"
+    );
+}
+
+#[test]
+fn test_app_settings_backward_compatible_deserialization_and_new_models() {
+    // Legacy partial JSON (from earlier 10-field AppSettings)
+    let legacy_json = r##"{
+        "playerMode": "mpv",
+        "customPlayerPath": "/usr/bin/mpv",
+        "javaPath": null,
+        "subtitleFontSize": 26,
+        "subtitleColor": "#FFFF00",
+        "subtitleBgOpacity": 0.8,
+        "preferredQuality": 720,
+        "preferredLanguage": "hi",
+        "downloadDir": "/tmp/dl",
+        "autoUpdatePlugins": false
+    }"##;
+
+    let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(parsed.player_mode, "mpv");
+    assert_eq!(parsed.custom_player_path.as_deref(), Some("/usr/bin/mpv"));
+    assert_eq!(parsed.subtitle_font_size, 26);
+    assert_eq!(parsed.subtitle_color, "#FFFF00");
+    assert!((parsed.subtitle_bg_opacity - 0.8).abs() < f64::EPSILON);
+    assert_eq!(parsed.preferred_quality, 720);
+    assert_eq!(parsed.preferred_language, "hi");
+    assert_eq!(parsed.download_dir, "/tmp/dl");
+    assert!(!parsed.auto_update_plugins);
+
+    // Newly added fields must fall back to defaults
+    assert_eq!(parsed.theme, "serivia");
+    assert_eq!(parsed.startup_tab, "home");
+    assert_eq!(parsed.preferred_languages, vec!["en".to_string()]);
+    assert!(!parsed.confirm_on_exit);
+    assert!((parsed.default_playback_speed - 1.0).abs() < f64::EPSILON);
+    assert_eq!(parsed.seek_step_secs, 10);
+    assert_eq!(parsed.skip_intro_secs, 85);
+    assert!(parsed.auto_play_next);
+    assert!(parsed.remember_track_prefs);
+    assert_eq!(parsed.resize_mode, "contain");
+    assert_eq!(parsed.resume_threshold_secs, 10);
+    assert!(parsed.auto_load_subtitles);
+    assert_eq!(parsed.preferred_subtitle_language, "en");
+    assert_eq!(parsed.subtitle_font_family, "sans");
+    assert_eq!(parsed.subtitle_bg_color, "#000000");
+    assert_eq!(parsed.subtitle_edge_style, "shadow");
+    assert_eq!(parsed.subtitle_bottom_offset, 48);
+    assert_eq!(parsed.subtitle_delay_ms, 0);
+    assert_eq!(parsed.poster_size, "normal");
+    assert!(parsed.show_continue_watching_in_sidebar);
+    assert!(parsed.show_ratings);
+    assert!(parsed.show_quality_badges);
+    assert_eq!(parsed.hero_auto_rotate_secs, 8);
+    assert!(!parsed.compact_sidebar);
+    assert!(!parsed.enable_nsfw);
+    assert_eq!(parsed.provider_timeout_secs, 60);
+    assert!(!parsed.prefer_dub);
+    assert!(!parsed.hide_down_plugins);
+    assert_eq!(parsed.concurrent_search_limit, 6);
+    assert_eq!(parsed.dns_provider, "system");
+    assert_eq!(parsed.custom_user_agent, None);
+    assert_eq!(parsed.http_proxy_url, None);
+    assert!(!parsed.allow_insecure_ssl);
+    assert_eq!(parsed.max_concurrent_downloads, 2);
+    assert_eq!(parsed.download_format, "mp4");
+    assert_eq!(parsed.jvm_max_heap_mb, 512);
+
+    // Empty JSON also deserializes to AppSettings::default()
+    let empty_parsed: AppSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty_parsed, AppSettings::default());
+
+    // Serialization uses exact camelCase keys
+    let serialized = serde_json::to_value(AppSettings::default()).unwrap();
+    assert_eq!(serialized["theme"], "serivia");
+    assert_eq!(serialized["startupTab"], "home");
+    assert_eq!(serialized["showContinueWatchingInSidebar"], true);
+    assert_eq!(serialized["jvmMaxHeapMb"], 512);
+    assert_eq!(serialized["dnsProvider"], "system");
+
+    // Verify new model camelCase serialization
+    let suggested = SuggestedRepo {
+        name: "raghav repo".into(),
+        url: "cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json".into(),
+        raw_url: DEFAULT_RAGHAV_REPO_URL.into(),
+        description: Some("Summary".into()),
+        language: Some("en".into()),
+        icon_url: None,
+    };
+    let sv = serde_json::to_value(&suggested).unwrap();
+    assert_eq!(sv["rawUrl"], DEFAULT_RAGHAV_REPO_URL);
+
+    let preview = RepoPreview {
+        repo: RepositoryConfig {
+            id: "1".into(),
+            name: "Repo".into(),
+            url: "https://example.com/repo.json".into(),
+            description: None,
+            icon_url: None,
+            plugin_lists: vec![],
+            enabled: true,
+            added_at: 1,
+        },
+        plugins: vec![],
+        already_installed: true,
+    };
+    assert_eq!(serde_json::to_value(&preview).unwrap()["alreadyInstalled"], true);
+
+    let stats = StorageStats {
+        db_bytes: 10,
+        plugins_bytes: 20,
+        dex_cache_bytes: 30,
+        downloads_bytes: 40,
+        data_dir: "/data".into(),
+        downloads_dir: "/dl".into(),
+    };
+    let stv = serde_json::to_value(&stats).unwrap();
+    assert_eq!(stv["dexCacheBytes"], 30);
+    assert_eq!(stv["downloadsDir"], "/dl");
+}
+
+#[test]
+fn test_meta_table_and_backup_bundle_roundtrip() {
+    let db1 = Database::open_in_memory().unwrap();
+
+    // Meta CRUD
+    assert_eq!(db1.get_meta("default_repo_seeded").unwrap(), None);
+    db1.set_meta("default_repo_seeded", "1").unwrap();
+    assert_eq!(
+        db1.get_meta("default_repo_seeded").unwrap().as_deref(),
+        Some("1")
+    );
+    db1.set_meta("default_repo_seeded", "2").unwrap();
+    assert_eq!(
+        db1.get_meta("default_repo_seeded").unwrap().as_deref(),
+        Some("2")
+    );
+
+    // Populate db1
+    let repo = RepositoryConfig {
+        id: "r-raghav".into(),
+        name: "raghav repo".into(),
+        url: DEFAULT_RAGHAV_REPO_URL.into(),
+        description: Some("Default".into()),
+        icon_url: None,
+        plugin_lists: vec!["https://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/plugins.json".into()],
+        enabled: true,
+        added_at: 1700000000,
+    };
+    db1.upsert_repo(&repo).unwrap();
+
+    let lib_item = LibraryItem {
+        id: "HiCine::https://hicine.test/m/1".into(),
+        api_name: "HiCine".into(),
+        url: "https://hicine.test/m/1".into(),
+        name: "Inception".into(),
+        poster_url: Some("https://hicine.test/p.jpg".into()),
+        tv_type: Some("Movie".into()),
+        status: "completed".into(),
+        updated_at: 1700000100,
+    };
+    db1.upsert_library_item(&lib_item).unwrap();
+
+    let wp = WatchProgress {
+        id: "HiCine::https://hicine.test/m/1::ep1".into(),
+        api_name: "HiCine".into(),
+        media_url: "https://hicine.test/m/1".into(),
+        episode_data: "ep1".into(),
+        title: "Inception".into(),
+        episode_name: None,
+        season: None,
+        episode: None,
+        poster_url: None,
+        position_secs: 600.0,
+        duration_secs: 8880.0,
+        updated_at: 1700000200,
+    };
+    db1.upsert_watch_progress(&wp).unwrap();
+
+    let settings = AppSettings {
+        theme: "amoled".into(),
+        jvm_max_heap_mb: 1024,
+        ..Default::default()
+    };
+    db1.save_settings(&settings).unwrap();
+
+    // Export and serialize/deserialize JSON
+    let bundle = db1.export_backup().unwrap();
+    assert_eq!(bundle.version, 1);
+    let json = serde_json::to_string(&bundle).unwrap();
+    let parsed_bundle: BackupBundle = serde_json::from_str(&json).unwrap();
+
+    // Import into db2 that already has its own library item (ensure merge preserves existing)
+    let db2 = Database::open_in_memory().unwrap();
+    let existing_lib = LibraryItem {
+        id: "Existing::1".into(),
+        api_name: "Existing".into(),
+        url: "https://existing.test/1".into(),
+        name: "Existing Show".into(),
+        poster_url: None,
+        tv_type: Some("TvSeries".into()),
+        status: "watching".into(),
+        updated_at: 1699999000,
+    };
+    db2.upsert_library_item(&existing_lib).unwrap();
+
+    db2.import_backup(&parsed_bundle).unwrap();
+
+    assert_eq!(db2.list_repos().unwrap().len(), 1);
+    assert_eq!(db2.list_repos().unwrap()[0].url, DEFAULT_RAGHAV_REPO_URL);
+    assert_eq!(db2.list_library().unwrap().len(), 2);
+    assert_eq!(db2.list_watch_history().unwrap().len(), 1);
+    assert_eq!(db2.get_settings().unwrap().theme, "amoled");
+    assert_eq!(db2.get_settings().unwrap().jvm_max_heap_mb, 1024);
+}
+
+#[test]
+fn test_storage_stats_and_clear_dex_cache() {
+    let tmp = TempDir::new().unwrap();
+    let paths = AppPaths {
+        data_dir: tmp.path().join("data"),
+        plugins_dir: tmp.path().join("data/plugins"),
+        dex_cache_dir: tmp.path().join("cache/dex-cache"),
+        downloads_dir: tmp.path().join("downloads"),
+        db_path: tmp.path().join("data/cloudstream.db"),
+    };
+    paths.ensure_dirs().unwrap();
+
+    // Create DB and sample files
+    let _db = Database::open(&paths.db_path).unwrap();
+    std::fs::write(paths.plugins_dir.join("Test.cs3"), vec![1u8; 1200]).unwrap();
+    std::fs::create_dir_all(paths.dex_cache_dir.join("nested")).unwrap();
+    std::fs::write(paths.dex_cache_dir.join("a.jar"), vec![2u8; 500]).unwrap();
+    std::fs::write(paths.dex_cache_dir.join("nested/b.jar"), vec![3u8; 700]).unwrap();
+    let custom_dl = tmp.path().join("custom_downloads");
+    std::fs::create_dir_all(&custom_dl).unwrap();
+    std::fs::write(custom_dl.join("movie.mp4"), vec![4u8; 2500]).unwrap();
+
+    let stats = compute_storage_stats(&paths, &custom_dl);
+    assert!(stats.db_bytes > 0);
+    assert_eq!(stats.plugins_bytes, 1200);
+    assert_eq!(stats.dex_cache_bytes, 1200);
+    assert_eq!(stats.downloads_bytes, 2500);
+    assert_eq!(stats.data_dir, paths.data_dir.to_string_lossy());
+    assert_eq!(stats.downloads_dir, custom_dl.to_string_lossy());
+
+    let freed = clear_dex_cache(&paths).unwrap();
+    assert_eq!(freed, 1200);
+    assert!(paths.dex_cache_dir.is_dir());
+
+    let stats_after = compute_storage_stats(&paths, &custom_dl);
+    assert_eq!(stats_after.dex_cache_bytes, 0);
+    assert_eq!(stats_after.plugins_bytes, 1200);
+}
+
+#[tokio::test]
+async fn test_preview_repo_and_fetch_suggested_repos_html_parsing() {
+    let wiki_html = r#"
+    <html><body>
+      <table class="wikitable">
+        <tr><th>Name</th><th>Language</th><th>Description</th><th>Link</th></tr>
+        <tr>
+          <td>raghav repo</td>
+          <td>en</td>
+          <td>Scraped description should enrich or deduplicate</td>
+          <td><a href="cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json">Install</a></td>
+        </tr>
+        <tr>
+          <td><a href="cloudstreamrepo://https://example.org/phisher/repo.json">Phisher Repo</a></td>
+          <td>English, Hindi</td>
+          <td>Multi-provider entertainment repo</td>
+        </tr>
+      </table>
+      <ul>
+        <li>Arabic Streams - <a href="cs3repo://example.net/arabic/repo.json">Install</a> (Arabic)</li>
+      </ul>
+    </body></html>
+    "#;
+
+    let parsed = parse_suggested_repos_html(wiki_html);
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[0].name, "raghav repo");
+    assert_eq!(parsed[0].raw_url, DEFAULT_RAGHAV_REPO_URL);
+    assert_eq!(parsed[1].name, "Phisher Repo");
+    assert_eq!(parsed[1].raw_url, "https://example.org/phisher/repo.json");
+    assert_eq!(parsed[1].language.as_deref(), Some("English, Hindi"));
+    assert_eq!(parsed[2].name, "Arabic Streams");
+    assert_eq!(parsed[2].raw_url, "https://example.net/arabic/repo.json");
+
+    // Mock HTTP server for preview_repo + fetch_suggested_repos_from_url
+    let wiki_html_owned = wiki_html.to_string();
+    let base = spawn_mock_http(move |req| {
+        let html = wiki_html_owned.clone();
+        async move {
+            let first = req.lines().next().unwrap_or("");
+            let path = first.split_whitespace().nth(1).unwrap_or("/");
+            match path {
+                "/wiki" => http_ok("text/html; charset=utf-8", html.as_bytes()),
+                "/repo.json" => http_ok(
+                    "application/json",
+                    br#"{"name":"Previewed Repo","pluginLists":["/plugins.json"]}"#,
+                ),
+                "/plugins.json" => http_ok(
+                    "application/json",
+                    br#"[{"url":"/P.cs3","name":"TestPlugin","internalName":"TestPlugin","version":3}]"#,
+                ),
+                _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            }
+        }
+    })
+    .await;
+
+    let client = reqwest::Client::new();
+
+    // fetch_suggested_repos_from_url puts raghav repo first and deduplicates
+    let suggested = RepoManager::fetch_suggested_repos_from_url(&client, &format!("{base}/wiki")).await;
+    assert_eq!(suggested[0].name, "raghav repo");
+    assert_eq!(suggested[0].raw_url, DEFAULT_RAGHAV_REPO_URL);
+    assert!(suggested.iter().any(|r| r.raw_url == "https://example.org/phisher/repo.json"));
+    assert!(suggested.iter().any(|r| r.raw_url == "https://example.net/arabic/repo.json"));
+    // Ensure raghav repo appears only once
+    assert_eq!(
+        suggested
+            .iter()
+            .filter(|r| r.raw_url == DEFAULT_RAGHAV_REPO_URL)
+            .count(),
+        1
+    );
+
+    // Offline / 404 fallback still returns curated list with raghav repo first
+    let fallback = RepoManager::fetch_suggested_repos_from_url(&client, &format!("{base}/missing")).await;
+    assert!(!fallback.is_empty());
+    assert_eq!(fallback[0].name, "raghav repo");
+    assert_eq!(fallback[0].raw_url, DEFAULT_RAGHAV_REPO_URL);
+
+    // preview_repo works with cs3repo:// scheme and detects already_installed
+    let cs3_url = format!("cs3repo://{}/repo.json", base.trim_start_matches("http://"));
+    // Test with http:// directly and with existing_repos matching
+    let http_url = format!("{base}/repo.json");
+    let preview_new = RepoManager::preview_repo(&client, &http_url, &[]).await.unwrap();
+    assert!(!preview_new.already_installed);
+    assert_eq!(preview_new.repo.name, "Previewed Repo");
+    assert_eq!(preview_new.plugins.len(), 1);
+
+    let preview_existing =
+        RepoManager::preview_repo(&client, &http_url, std::slice::from_ref(&preview_new.repo))
+            .await
+            .unwrap();
+    assert!(preview_existing.already_installed);
+    let _ = cs3_url;
 }

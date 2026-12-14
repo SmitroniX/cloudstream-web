@@ -3,21 +3,24 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import * as api from '../api/tauri';
-import type {
-  AppSettings,
-  Episode,
-  LibraryItem,
-  NavTab,
-  ProviderInfo,
-  RuntimeStatus,
-  SearchItem,
-  StreamLink,
-  SubtitleTrack,
-  WatchProgress,
+import {
+  DEFAULT_APP_SETTINGS,
+  type AppSettings,
+  type Episode,
+  type LibraryItem,
+  type NavTab,
+  type ProviderInfo,
+  type RuntimeStatus,
+  type SearchItem,
+  type StreamLink,
+  type SubtitleTrack,
+  type WatchProgress,
 } from '../types/cloudstream';
 import { extractErrorMessage } from '../utils/format';
 
@@ -25,6 +28,18 @@ export interface SelectedMedia {
   apiName: string;
   url: string;
   preview?: SearchItem;
+}
+
+export interface ResumeTarget {
+  apiName: string;
+  mediaUrl: string;
+  title: string;
+  posterUrl?: string | null;
+  episodeData: string;
+  episodeName?: string | null;
+  season?: number | null;
+  episode?: number | null;
+  startSecs: number;
 }
 
 export interface PlaybackSession {
@@ -61,50 +76,58 @@ interface AppContextValue {
   updateSettings: (next: AppSettings) => Promise<void>;
   library: LibraryItem[];
   refreshLibrary: () => Promise<void>;
+  toggleLibraryBookmark: (item: SearchItem) => Promise<void>;
   watchHistory: WatchProgress[];
   refreshWatchHistory: () => Promise<void>;
   refreshRuntimeAndProviders: () => Promise<void>;
   selectedMedia: SelectedMedia | null;
   openMediaDetails: (apiName: string, url: string, preview?: SearchItem) => void;
   closeMediaDetails: () => void;
+  resumeTarget: ResumeTarget | null;
+  openResumeModal: (target: ResumeTarget | WatchProgress) => void;
+  closeResumeModal: () => void;
   activePlayback: PlaybackSession | null;
   startPlayback: (session: PlaybackSession) => void;
   closePlayback: () => void;
   globalSearchQuery: string;
   setGlobalSearchQuery: (q: string) => void;
   triggerGlobalSearch: (q: string) => void;
+  pendingRepoPreviewUrl: string | null;
+  setPendingRepoPreviewUrl: (url: string | null) => void;
+  openRepoPreview: (url: string) => void;
+  homeRefreshNonce: number;
+  triggerRefreshHome: () => void;
   toasts: ToastMessage[];
   notify: (message: string, tone?: 'info' | 'success' | 'error') => void;
   dismissToast: (id: number) => void;
 }
 
-const DEFAULT_SETTINGS: AppSettings = {
-  playerMode: 'builtin',
-  customPlayerPath: null,
-  javaPath: null,
-  subtitleFontSize: 20,
-  subtitleColor: '#FFFFFF',
-  subtitleBgOpacity: 0.65,
-  preferredQuality: 1080,
-  preferredLanguage: 'en',
-  downloadDir: '',
-  autoUpdatePlugins: true,
-};
-
 const AppContext = createContext<AppContextValue | null>(null);
+
+function isWatchProgress(
+  target: ResumeTarget | WatchProgress,
+): target is WatchProgress {
+  return 'positionSecs' in target;
+}
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [activeProvider, setActiveProvider] = useState<string>('');
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [library, setLibrary] = useState<LibraryItem[]>([]);
   const [watchHistory, setWatchHistory] = useState<WatchProgress[]>([]);
   const [selectedMedia, setSelectedMedia] = useState<SelectedMedia | null>(null);
+  const [resumeTarget, setResumeTarget] = useState<ResumeTarget | null>(null);
   const [activePlayback, setActivePlayback] = useState<PlaybackSession | null>(null);
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
+  const [pendingRepoPreviewUrl, setPendingRepoPreviewUrl] = useState<string | null>(null);
+  const [homeRefreshNonce, setHomeRefreshNonce] = useState<number>(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const startupAppliedRef = useRef(false);
+  const deepLinkPendingRef = useRef(false);
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -121,6 +144,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [dismissToast],
   );
 
+  const applyProviderList = useCallback((provs: ProviderInfo[]) => {
+    setProviders(provs);
+    setActiveProvider((current) => {
+      if (current && provs.some((p) => p.name === current)) {
+        return current;
+      }
+      const preferred = provs.find((p) => p.hasMainPage) ?? provs[0];
+      return preferred ? preferred.name : '';
+    });
+  }, []);
+
   const refreshRuntimeAndProviders = useCallback(async () => {
     try {
       const [status, provs] = await Promise.all([
@@ -128,18 +162,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         api.listProviders(),
       ]);
       setRuntimeStatus(status);
-      setProviders(provs);
-      setActiveProvider((current) => {
-        if (current && provs.some((p) => p.name === current)) {
-          return current;
-        }
-        const preferred = provs.find((p) => p.hasMainPage) ?? provs[0];
-        return preferred ? preferred.name : '';
-      });
+      applyProviderList(provs);
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     }
-  }, [notify]);
+  }, [applyProviderList, notify]);
+
+  const triggerRefreshHome = useCallback(() => {
+    setHomeRefreshNonce((n) => n + 1);
+  }, []);
 
   const refreshLibrary = useCallback(async () => {
     try {
@@ -150,6 +181,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const toggleLibraryBookmark = useCallback(
+    async (item: SearchItem) => {
+      const existing = library.find(
+        (l) => l.apiName === item.apiName && l.url === item.url,
+      );
+      try {
+        if (existing) {
+          await api.removeLibraryItem(existing.id);
+          await refreshLibrary();
+          notify(`Removed ${item.name} from Favorites`, 'info');
+        } else {
+          await api.upsertLibraryItem({
+            id: `${item.apiName}::${item.url}`,
+            apiName: item.apiName,
+            url: item.url,
+            name: item.name,
+            posterUrl: item.posterUrl ?? null,
+            tvType: item.tvType,
+            status: 'watching',
+            updatedAt: Math.floor(Date.now() / 1000),
+          });
+          await refreshLibrary();
+          notify(`Saved ${item.name} to Favorites`, 'success');
+        }
+      } catch (err) {
+        notify(extractErrorMessage(err), 'error');
+      }
+    },
+    [library, notify, refreshLibrary],
+  );
+
   const refreshWatchHistory = useCallback(async () => {
     try {
       const items = await api.listWatchHistory();
@@ -159,23 +221,99 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const updateSettings = useCallback(
-    async (next: AppSettings) => {
-      const saved = await api.saveSettings(next);
-      setSettings(saved);
-    },
-    [],
-  );
+  const updateSettings = useCallback(async (next: AppSettings) => {
+    const saved = await api.saveSettings(next);
+    setSettings(saved);
+  }, []);
 
+  // Apply theme to document root whenever settings.theme changes
+  useEffect(() => {
+    const theme = settings.theme || 'serivia';
+    document.documentElement.dataset.theme = theme;
+  }, [settings.theme]);
+
+  const openRepoPreview = useCallback((url: string) => {
+    const normalized = api.normalizeRepoUrl(url);
+    if (!normalized) return;
+    deepLinkPendingRef.current = true;
+    setSelectedMedia(null);
+    setPendingRepoPreviewUrl(normalized);
+    setActiveTab('extensions');
+  }, []);
+
+  // Initial data load + deep link check
   useEffect(() => {
     refreshRuntimeAndProviders();
     refreshLibrary();
     refreshWatchHistory();
+
+    api
+      .takePendingDeepLink()
+      .then((link) => {
+        if (link) {
+          openRepoPreview(link);
+        }
+      })
+      .catch(() => {});
+
     api
       .getSettings()
-      .then((s) => setSettings(s))
+      .then((loaded) => {
+        setSettings(loaded);
+        if (!startupAppliedRef.current) {
+          startupAppliedRef.current = true;
+          if (!deepLinkPendingRef.current && loaded.startupTab) {
+            setActiveTab(loaded.startupTab);
+          }
+        }
+      })
       .catch(() => {});
-  }, [refreshRuntimeAndProviders, refreshLibrary, refreshWatchHistory]);
+  }, [openRepoPreview, refreshLibrary, refreshRuntimeAndProviders, refreshWatchHistory]);
+
+  // Listen to Tauri events ("plugins-loaded" and "deep-link-repo")
+  useEffect(() => {
+    if (!api.isTauriEnv()) return;
+
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    listen<ProviderInfo[]>('plugins-loaded', (event) => {
+      if (disposed) return;
+      const provs = Array.isArray(event.payload) ? event.payload : [];
+      applyProviderList(provs);
+      api
+        .getRuntimeStatus()
+        .then((status) => {
+          if (!disposed) setRuntimeStatus(status);
+        })
+        .catch(() => {});
+      setHomeRefreshNonce((n) => n + 1);
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unlisteners.push(unlisten);
+      })
+      .catch(() => {});
+
+    listen<string>('deep-link-repo', (event) => {
+      if (disposed) return;
+      if (typeof event.payload === 'string' && event.payload.trim()) {
+        openRepoPreview(event.payload);
+      }
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unlisteners.push(unlisten);
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [applyProviderList, openRepoPreview]);
 
   const openMediaDetails = useCallback(
     (apiName: string, url: string, preview?: SearchItem) => {
@@ -186,6 +324,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const closeMediaDetails = useCallback(() => {
     setSelectedMedia(null);
+  }, []);
+
+  const openResumeModal = useCallback((target: ResumeTarget | WatchProgress) => {
+    if (isWatchProgress(target)) {
+      setResumeTarget({
+        apiName: target.apiName,
+        mediaUrl: target.mediaUrl,
+        title: target.title,
+        posterUrl: target.posterUrl,
+        episodeData: target.episodeData,
+        episodeName: target.episodeName,
+        season: target.season,
+        episode: target.episode,
+        startSecs: target.positionSecs,
+      });
+    } else {
+      setResumeTarget(target);
+    }
+  }, []);
+
+  const closeResumeModal = useCallback(() => {
+    setResumeTarget(null);
   }, []);
 
   const startPlayback = useCallback((session: PlaybackSession) => {
@@ -216,18 +376,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
         updateSettings,
         library,
         refreshLibrary,
+        toggleLibraryBookmark,
         watchHistory,
         refreshWatchHistory,
         refreshRuntimeAndProviders,
         selectedMedia,
         openMediaDetails,
         closeMediaDetails,
+        resumeTarget,
+        openResumeModal,
+        closeResumeModal,
         activePlayback,
         startPlayback,
         closePlayback,
         globalSearchQuery,
         setGlobalSearchQuery,
         triggerGlobalSearch,
+        pendingRepoPreviewUrl,
+        setPendingRepoPreviewUrl,
+        openRepoPreview,
+        homeRefreshNonce,
+        triggerRefreshHome,
         toasts,
         notify,
         dismissToast,

@@ -58,7 +58,7 @@ export function LibraryPage() {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header & Tabs */}
-      <div className="border-b border-white/[0.07] bg-[#0B0D14]/60 px-6 py-4 space-y-3">
+      <div className="border-b border-white/[0.06] bg-[var(--bg-stage)] px-6 py-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-bold text-white">Library & History</h1>
@@ -86,10 +86,10 @@ export function LibraryPage() {
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs transition-colors ${
                 tab === t.id
-                  ? 'bg-blue-500 text-white'
-                  : 'border border-white/[0.07] bg-[#11141D] text-slate-400 hover:text-slate-200'
+                  ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)]'
+                  : 'bg-[var(--bg-control)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
               }`}
             >
               {t.id === 'history' && <History className="h-3.5 w-3.5" />}
@@ -124,9 +124,9 @@ export function LibraryPage() {
                     key={wp.id}
                     type="button"
                     onClick={() => openMediaDetails(wp.apiName, wp.mediaUrl)}
-                    className="group flex items-center gap-3.5 rounded-xl border border-white/[0.07] bg-[#11141D] p-3 text-left transition-colors hover:border-blue-400/40 hover:bg-[#151924]"
+                    className="group flex items-center gap-3.5 rounded-2xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3 text-left transition-colors hover:border-white/20"
                   >
-                    <div className="relative h-20 w-14 shrink-0 overflow-hidden rounded-lg bg-[#090B10]">
+                    <div className="relative h-20 w-14 shrink-0 overflow-hidden rounded-xl bg-[var(--bg-control)]">
                       <ProxiedImage
                         src={wp.posterUrl}
                         alt={wp.title}
@@ -151,12 +151,12 @@ export function LibraryPage() {
                       </div>
                       <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
                         <div
-                          className="h-full bg-blue-500"
+                          className="h-full bg-[var(--accent-brand)]"
                           style={{ width: `${pct}%` }}
                         />
                       </div>
                     </div>
-                    <Play className="h-4 w-4 shrink-0 text-slate-500 group-hover:text-blue-400" />
+                    <Play className="h-4 w-4 shrink-0 text-[var(--text-secondary)] group-hover:text-[var(--accent-brand)]" />
                   </button>
                 );
               })}

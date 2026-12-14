@@ -30,6 +30,27 @@ public class Bundle {
         return v instanceof Boolean ? (Boolean) v : defaultValue;
     }
 
+    public void putDouble(String key, double value) { map.put(key, value); }
+    public double getDouble(String key) { return getDouble(key, 0.0); }
+    public double getDouble(String key, double defaultValue) {
+        Object v = map.get(key);
+        return v instanceof Number ? ((Number) v).doubleValue() : defaultValue;
+    }
+
+    public void putLong(String key, long value) { map.put(key, value); }
+    public long getLong(String key) { return getLong(key, 0L); }
+    public long getLong(String key, long defaultValue) {
+        Object v = map.get(key);
+        return v instanceof Number ? ((Number) v).longValue() : defaultValue;
+    }
+
+    public void putFloat(String key, float value) { map.put(key, value); }
+    public float getFloat(String key) { return getFloat(key, 0.0f); }
+    public float getFloat(String key, float defaultValue) {
+        Object v = map.get(key);
+        return v instanceof Number ? ((Number) v).floatValue() : defaultValue;
+    }
+
     public boolean containsKey(String key) { return map.containsKey(key); }
     public Set<String> keySet() { return map.keySet(); }
     public void clear() { map.clear(); }

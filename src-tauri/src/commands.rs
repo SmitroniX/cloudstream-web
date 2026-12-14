@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use cs_core::models::{
-    AppSettings, DetectedPlayer, DownloadTask, HomePageResponse, InstalledPlugin, LibraryItem,
-    LoadLinksResult, MediaDetails, ProviderInfo, RepositoryConfig, RuntimeStatus, SearchItem,
-    SitePlugin, WatchProgress,
+    AppSettings, BackupBundle, DetectedPlayer, DownloadTask, HomePageResponse, InstalledPlugin,
+    LibraryItem, LoadLinksResult, MediaDetails, ProviderInfo, RepoPreview, RepositoryConfig,
+    RuntimeStatus, SearchItem, SitePlugin, StorageStats, SuggestedRepo, WatchProgress,
 };
 use cs_core::repo::RepoManager;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::task::JoinSet;
 use tracing::warn;
@@ -18,6 +19,14 @@ use crate::state::AppState;
 
 fn err_str(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
+}
+
+fn resolve_download_dir(settings: &AppSettings, default_dir: &Path) -> PathBuf {
+    if settings.download_dir.trim().is_empty() {
+        default_dir.to_path_buf()
+    } else {
+        PathBuf::from(settings.download_dir.trim())
+    }
 }
 
 #[tauri::command]
@@ -32,7 +41,10 @@ pub async fn restart_runtime(
 ) -> Result<RuntimeStatus, String> {
     match state.start_or_restart_bridge(Some(&app)).await {
         Ok(status) => Ok(status),
-        Err(_) => Ok(state.runtime_status().await),
+        Err(_) => {
+            let _ = state.emit_plugins_loaded().await;
+            Ok(state.runtime_status().await)
+        }
     }
 }
 
@@ -57,7 +69,8 @@ pub async fn add_repo(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<RepositoryConfig, String> {
-    let repo = RepoManager::fetch_repo(&state.http_client, url.trim())
+    let client = state.http_client();
+    let repo = RepoManager::fetch_repo(&client, url.trim())
         .await
         .map_err(err_str)?;
     state.db.upsert_repo(&repo).map_err(err_str)?;
@@ -74,9 +87,30 @@ pub async fn fetch_repo_plugins(
     state: State<'_, AppState>,
     repo_url: String,
 ) -> Result<Vec<SitePlugin>, String> {
-    RepoManager::fetch_repo_plugins(&state.http_client, repo_url.trim())
+    let client = state.http_client();
+    RepoManager::fetch_repo_plugins(&client, repo_url.trim())
         .await
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn preview_repo(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<RepoPreview, String> {
+    let existing = state.db.list_repos().map_err(err_str)?;
+    let client = state.http_client();
+    RepoManager::preview_repo(&client, url.trim(), &existing)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn fetch_suggested_repos(
+    state: State<'_, AppState>,
+) -> Result<Vec<SuggestedRepo>, String> {
+    let client = state.http_client();
+    Ok(RepoManager::fetch_suggested_repos(&client).await)
 }
 
 #[tauri::command]
@@ -91,8 +125,9 @@ pub async fn install_plugin(
     state: State<'_, AppState>,
     plugin: SitePlugin,
 ) -> Result<InstalledPlugin, String> {
+    let client = state.http_client();
     let installed =
-        RepoManager::download_plugin_cs3(&state.http_client, &plugin, &state.paths.plugins_dir)
+        RepoManager::download_plugin_cs3(&client, &plugin, &state.paths.plugins_dir)
             .await
             .map_err(err_str)?;
 
@@ -114,6 +149,8 @@ pub async fn install_plugin(
             }
         }
     }
+
+    let _ = state.emit_plugins_loaded().await;
 
     Ok(installed)
 }
@@ -140,6 +177,8 @@ pub async fn import_local_cs3(
                 .map_err(err_str)?;
         }
     }
+
+    let _ = state.emit_plugins_loaded().await;
 
     Ok(installed)
 }
@@ -169,6 +208,8 @@ pub async fn toggle_plugin(
         }
     }
 
+    let _ = state.emit_plugins_loaded().await;
+
     Ok(plugin)
 }
 
@@ -194,7 +235,11 @@ pub async fn uninstall_plugin(
     state
         .db
         .delete_installed_plugin(&internal_name)
-        .map_err(err_str)
+        .map_err(err_str)?;
+
+    let _ = state.emit_plugins_loaded().await;
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -210,9 +255,10 @@ pub async fn check_plugin_updates(state: State<'_, AppState>) -> Result<Vec<Site
         .map(|p| (p.internal_name, p.version))
         .collect();
 
+    let client = state.http_client();
     let mut updates = Vec::new();
     for repo in repos.into_iter().filter(|r| r.enabled) {
-        match RepoManager::fetch_repo_plugins(&state.http_client, &repo.url).await {
+        match RepoManager::fetch_repo_plugins(&client, &repo.url).await {
             Ok(remote_plugins) => {
                 for remote in remote_plugins {
                     if let Some(&local_ver) = installed_versions.get(&remote.internal_name) {
@@ -237,6 +283,24 @@ pub async fn list_providers(state: State<'_, AppState>) -> Result<Vec<ProviderIn
         return Ok(Vec::new());
     };
     bridge.list_providers().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn refresh_providers(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<ProviderInfo>, String> {
+    if state.bridge.read().await.is_none() {
+        state
+            .start_or_restart_bridge(Some(&app))
+            .await
+            .map_err(err_str)?;
+    }
+
+    let bridge = state.require_bridge().await?;
+    let providers = bridge.list_providers().await.map_err(err_str)?;
+    let _ = app.emit("plugins-loaded", &providers);
+    Ok(providers)
 }
 
 #[tauri::command]
@@ -533,11 +597,209 @@ pub async fn save_settings(
         settings.download_dir = state.paths.downloads_dir.to_string_lossy().into_owned();
     }
     let prev = state.db.get_settings().unwrap_or_default();
+
+    let network_changed = prev.custom_user_agent != settings.custom_user_agent
+        || prev.http_proxy_url != settings.http_proxy_url
+        || prev.allow_insecure_ssl != settings.allow_insecure_ssl;
+    if network_changed {
+        state.reconfigure_network(&settings).map_err(err_str)?;
+    }
+
     state.db.save_settings(&settings).map_err(err_str)?;
 
-    if prev.java_path != settings.java_path {
+    let sidecar_changed = network_changed
+        || prev.java_path != settings.java_path
+        || prev.jvm_max_heap_mb != settings.jvm_max_heap_mb
+        || prev.provider_timeout_secs != settings.provider_timeout_secs
+        || prev.dns_provider != settings.dns_provider;
+    if sidecar_changed {
         let _ = state.start_or_restart_bridge(Some(&app)).await;
     }
 
     Ok(settings)
+}
+
+#[tauri::command]
+pub async fn get_storage_stats(state: State<'_, AppState>) -> Result<StorageStats, String> {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let download_dir = resolve_download_dir(&settings, &state.paths.downloads_dir);
+    let paths = state.paths.clone();
+    tokio::task::spawn_blocking(move || {
+        cs_core::paths::compute_storage_stats(&paths, &download_dir)
+    })
+    .await
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn clear_dex_cache(state: State<'_, AppState>) -> Result<u64, String> {
+    let paths = state.paths.clone();
+    tokio::task::spawn_blocking(move || cs_core::paths::clear_dex_cache(&paths))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn export_backup(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<BackupBundle, String> {
+    let bundle = state.db.export_backup().map_err(err_str)?;
+    let json = serde_json::to_string_pretty(&bundle).map_err(err_str)?;
+    let path = PathBuf::from(file_path.trim());
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(err_str)?;
+        }
+    }
+    std::fs::write(&path, json).map_err(err_str)?;
+    Ok(bundle)
+}
+
+#[tauri::command]
+pub async fn import_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<BackupBundle, String> {
+    let content = std::fs::read_to_string(file_path.trim()).map_err(err_str)?;
+    let bundle: BackupBundle = serde_json::from_str(&content).map_err(err_str)?;
+    let prev = state.db.get_settings().unwrap_or_default();
+    state.db.import_backup(&bundle).map_err(err_str)?;
+    state
+        .apply_updated_settings(&app, &prev, &bundle.settings)
+        .await
+        .map_err(err_str)?;
+    Ok(bundle)
+}
+
+#[tauri::command]
+pub async fn register_protocol_handler() -> Result<String, String> {
+    tokio::task::spawn_blocking(register_protocol_handler_blocking)
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn take_pending_deep_link(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let mut guard = state
+        .pending_deep_link
+        .lock()
+        .map_err(|e| format!("Deep link lock poisoned: {e}"))?;
+    Ok(guard.take())
+}
+
+fn register_protocol_handler_blocking() -> anyhow::Result<String> {
+    let exe = std::env::current_exe()?;
+    let exe_str = exe.to_string_lossy();
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let icon_val = format!("\"{exe_str}\",0");
+        let cmd_val = format!("\"{exe_str}\" \"%1\"");
+
+        let commands: [&[&str]; 4] = [
+            &[
+                "add",
+                r"HKCU\Software\Classes\cloudstreamrepo",
+                "/ve",
+                "/d",
+                "URL:CloudStream Repository",
+                "/f",
+            ],
+            &[
+                "add",
+                r"HKCU\Software\Classes\cloudstreamrepo",
+                "/v",
+                "URL Protocol",
+                "/d",
+                "",
+                "/f",
+            ],
+            &[
+                "add",
+                r"HKCU\Software\Classes\cloudstreamrepo\DefaultIcon",
+                "/ve",
+                "/d",
+                &icon_val,
+                "/f",
+            ],
+            &[
+                "add",
+                r"HKCU\Software\Classes\cloudstreamrepo\shell\open\command",
+                "/ve",
+                "/d",
+                &cmd_val,
+                "/f",
+            ],
+        ];
+
+        for args in commands {
+            let status = Command::new("reg")
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()?;
+            if !status.success() {
+                anyhow::bail!("reg.exe exited with status {status}");
+            }
+        }
+
+        Ok(format!(
+            "Registered cloudstreamrepo:// Windows protocol handler for {exe_str}"
+        ))
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let data_home = dirs::data_local_dir().ok_or_else(|| {
+            anyhow::anyhow!("Could not resolve ~/.local/share directory for desktop entry")
+        })?;
+        let apps_dir = data_home.join("applications");
+        std::fs::create_dir_all(&apps_dir)?;
+        let desktop_path = apps_dir.join("cloudstream-desktop.desktop");
+
+        let desktop_contents = format!(
+            "[Desktop Entry]\n\
+             Name=CloudStream Desktop\n\
+             Exec=\"{exe_str}\" %u\n\
+             Type=Application\n\
+             Terminal=false\n\
+             MimeType=x-scheme-handler/cloudstreamrepo;\n\
+             NoDisplay=true\n"
+        );
+        std::fs::write(&desktop_path, desktop_contents)?;
+
+        let status = Command::new("xdg-mime")
+            .args([
+                "default",
+                "cloudstream-desktop.desktop",
+                "x-scheme-handler/cloudstreamrepo",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        if !status.success() {
+            anyhow::bail!("xdg-mime exited with status {status}");
+        }
+
+        Ok(format!(
+            "Registered cloudstreamrepo:// Linux protocol handler at {}",
+            desktop_path.display()
+        ))
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = exe_str;
+        anyhow::bail!("Protocol handler registration is supported on Windows and Linux only")
+    }
 }

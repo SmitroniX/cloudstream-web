@@ -353,3 +353,55 @@ async fn test_live_proxy_server_range_playlist_subtitle_image() {
     // Keep Arc usage clean if needed
     let _ = Arc::new(proxy);
 }
+
+#[tokio::test]
+async fn test_proxy_network_config_custom_user_agent() {
+    let seen_ua = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_ua_clone = Arc::clone(&seen_ua);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let upstream_base = format!("http://127.0.0.1:{}", addr.port());
+
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let ua_log = Arc::clone(&seen_ua_clone);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let ua = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("user-agent:"))
+                    .map(|l| l.split_once(':').map(|x| x.1.trim().to_string()).unwrap_or_default())
+                    .unwrap_or_default();
+                ua_log.lock().unwrap().push(ua);
+
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 3\r\nConnection: close\r\n\r\nPNG";
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    let proxy = ProxyServer::start_with_config(Some("CustomAgent/1.0".into()), None, true)
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+
+    let img_url = proxy.image_proxy_url(&format!("{upstream_base}/a.png"), None);
+    let resp1 = client.get(&img_url).send().await.unwrap();
+    assert_eq!(resp1.status().as_u16(), 200);
+
+    proxy
+        .configure_network(Some("UpdatedAgent/2.0".into()), None, false)
+        .unwrap();
+    let resp2 = client.get(&img_url).send().await.unwrap();
+    assert_eq!(resp2.status().as_u16(), 200);
+
+    let recorded = seen_ua.lock().unwrap().clone();
+    assert_eq!(recorded, vec!["CustomAgent/1.0", "UpdatedAgent/2.0"]);
+}

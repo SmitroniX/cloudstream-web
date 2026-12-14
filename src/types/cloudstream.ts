@@ -185,19 +185,160 @@ export interface DownloadTask {
   createdAt: number;
 }
 
+export type ThemeName = 'serivia' | 'amoled' | 'slate';
+export type StartupTab = 'home' | 'search' | 'library';
 export type PlayerMode = 'builtin' | 'mpv' | 'vlc' | 'custom';
+export type ResizeMode = 'contain' | 'cover' | 'fill';
+export type SubtitleFontFamily = 'sans' | 'serif' | 'mono';
+export type SubtitleEdgeStyle = 'shadow' | 'outline' | 'none';
+export type PosterSize = 'compact' | 'normal' | 'large';
+export type DnsProvider = 'system' | 'cloudflare' | 'google' | 'adguard' | 'quad9';
+export type DownloadFormat = 'mp4' | 'ts';
 
 export interface AppSettings {
+  theme: ThemeName;
+  startupTab: StartupTab;
+  preferredLanguage: string;
+  preferredLanguages: string[];
+  confirmOnExit: boolean;
+
   playerMode: PlayerMode;
   customPlayerPath?: string | null;
-  javaPath?: string | null;
-  subtitleFontSize: number;
-  subtitleColor: string;
-  subtitleBgOpacity: number;
   preferredQuality: number;
-  preferredLanguage: string;
-  downloadDir: string;
+  defaultPlaybackSpeed: number;
+  seekStepSecs: number;
+  skipIntroSecs: number;
+  autoPlayNext: boolean;
+  rememberTrackPrefs: boolean;
+  resizeMode: ResizeMode;
+  resumeThresholdSecs: number;
+
+  autoLoadSubtitles: boolean;
+  preferredSubtitleLanguage: string;
+  subtitleFontSize: number;
+  subtitleFontFamily: SubtitleFontFamily;
+  subtitleColor: string;
+  subtitleBgColor: string;
+  subtitleBgOpacity: number;
+  subtitleEdgeStyle: SubtitleEdgeStyle;
+  subtitleBottomOffset: number;
+  subtitleDelayMs: number;
+
+  posterSize: PosterSize;
+  showContinueWatchingInSidebar: boolean;
+  showRatings: boolean;
+  showQualityBadges: boolean;
+  heroAutoRotateSecs: number;
+  compactSidebar: boolean;
+  enableNsfw: boolean;
+
   autoUpdatePlugins: boolean;
+  providerTimeoutSecs: number;
+  preferDub: boolean;
+  hideDownPlugins: boolean;
+  concurrentSearchLimit: number;
+
+  dnsProvider: DnsProvider;
+  customUserAgent?: string | null;
+  httpProxyUrl?: string | null;
+  allowInsecureSsl: boolean;
+
+  downloadDir: string;
+  maxConcurrentDownloads: number;
+  downloadFormat: DownloadFormat;
+
+  javaPath?: string | null;
+  jvmMaxHeapMb: number;
+}
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  theme: 'serivia',
+  startupTab: 'home',
+  preferredLanguage: 'en',
+  preferredLanguages: ['en'],
+  confirmOnExit: false,
+
+  playerMode: 'builtin',
+  customPlayerPath: null,
+  preferredQuality: 1080,
+  defaultPlaybackSpeed: 1.0,
+  seekStepSecs: 10,
+  skipIntroSecs: 85,
+  autoPlayNext: true,
+  rememberTrackPrefs: true,
+  resizeMode: 'contain',
+  resumeThresholdSecs: 10,
+
+  autoLoadSubtitles: true,
+  preferredSubtitleLanguage: 'en',
+  subtitleFontSize: 20,
+  subtitleFontFamily: 'sans',
+  subtitleColor: '#FFFFFF',
+  subtitleBgColor: '#000000',
+  subtitleBgOpacity: 0.65,
+  subtitleEdgeStyle: 'shadow',
+  subtitleBottomOffset: 48,
+  subtitleDelayMs: 0,
+
+  posterSize: 'normal',
+  showContinueWatchingInSidebar: true,
+  showRatings: true,
+  showQualityBadges: true,
+  heroAutoRotateSecs: 8,
+  compactSidebar: false,
+  enableNsfw: false,
+
+  autoUpdatePlugins: true,
+  providerTimeoutSecs: 60,
+  preferDub: false,
+  hideDownPlugins: false,
+  concurrentSearchLimit: 6,
+
+  dnsProvider: 'system',
+  customUserAgent: null,
+  httpProxyUrl: null,
+  allowInsecureSsl: false,
+
+  downloadDir: '',
+  maxConcurrentDownloads: 2,
+  downloadFormat: 'mp4',
+
+  javaPath: null,
+  jvmMaxHeapMb: 512,
+};
+
+export interface SuggestedRepo {
+  name: string;
+  url: string;
+  rawUrl: string;
+  description?: string | null;
+  language?: string | null;
+  iconUrl?: string | null;
+}
+
+export interface RepoPreview {
+  repo: RepositoryConfig;
+  plugins: SitePlugin[];
+  alreadyInstalled: boolean;
+}
+
+export interface StorageStats {
+  dbBytes: number;
+  pluginsBytes: number;
+  dexCacheBytes: number;
+  downloadsBytes: number;
+  dataDir: string;
+  downloadsDir: string;
+}
+
+export interface BackupBundle {
+  version: number;
+  exportedAt: number;
+  repos: RepositoryConfig[];
+  installedPlugins: InstalledPlugin[];
+  library: LibraryItem[];
+  watchHistory: WatchProgress[];
+  settings: AppSettings;
 }
 
 export interface RuntimeStatus {

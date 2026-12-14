@@ -121,7 +121,7 @@ class Cs3Loader(
             dexEntries.isNotEmpty() -> {
                 dexEntries.sortWith(compareBy({ dexOrder(it.first) }, { it.first }))
                 val sha = computeSha256(absPath)
-                val cachedJar = cacheDir.resolve("$sha.jar")
+                val cachedJar = cacheDir.resolve("$sha-v2.jar")
                 if (!Files.isRegularFile(cachedJar) || Files.size(cachedJar) == 0L) {
                     translateDexToJar(dexEntries.map { it.second }, cachedJar)
                 }
@@ -319,6 +319,7 @@ class Cs3Loader(
                 .reUseReg(false)
                 .topoLogicalSort()
                 .computeFrames(true)
+                .dontSanitizeNames(true)
                 .withExceptionHandler(handler)
                 .to(tmpJar)
             Files.move(tmpJar, outputJar, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)

@@ -1,5 +1,6 @@
 package dev.cloudstream.desktop.runtime
 
+import com.lagradost.cloudstream3.configureRuntimeNetwork
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,6 +23,10 @@ fun main(args: Array<String>) {
 
     var dataDir = Path.of(System.getProperty("java.io.tmpdir"), "cs3-runtime-data")
     var cacheDir = Path.of(System.getProperty("java.io.tmpdir"), "cs3-runtime-cache")
+    var dnsProvider = "system"
+    var customUserAgent: String? = null
+    var proxyUrl: String? = null
+    var allowInsecureSsl = false
 
     var i = 0
     while (i < args.size) {
@@ -32,9 +37,34 @@ fun main(args: Array<String>) {
             "--cache-dir" -> if (i + 1 < args.size) {
                 cacheDir = Path.of(args[++i])
             }
+            "--dns" -> if (i + 1 < args.size) {
+                dnsProvider = args[++i]
+            }
+            "--user-agent" -> if (i + 1 < args.size) {
+                customUserAgent = args[++i]
+            }
+            "--proxy" -> if (i + 1 < args.size) {
+                proxyUrl = args[++i]
+            }
+            "--insecure-ssl" -> {
+                val next = args.getOrNull(i + 1)
+                if (next != null && (next.equals("true", ignoreCase = true) || next.equals("false", ignoreCase = true))) {
+                    allowInsecureSsl = next.equals("true", ignoreCase = true)
+                    i++
+                } else {
+                    allowInsecureSsl = true
+                }
+            }
         }
         i++
     }
+
+    configureRuntimeNetwork(
+        dns = dnsProvider,
+        userAgent = customUserAgent,
+        proxyUrl = proxyUrl,
+        allowInsecureSsl = allowInsecureSsl
+    )
 
     val loader = Cs3Loader(dataDir = dataDir, cacheDir = cacheDir)
     val running = AtomicBoolean(true)

@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use cs_core::models::{
-    HomePageResponse, LoadLinksResult, MediaDetails, ProviderInfo, RuntimeStatus, SearchItem,
+    AppSettings, HomePageResponse, LoadLinksResult, MediaDetails, ProviderInfo, RuntimeStatus,
+    SearchItem,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,7 +19,66 @@ use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
 const DEFAULT_LOG_CAPACITY: usize = 500;
-const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_RPC_TIMEOUT_SECS: u64 = 60;
+const DEFAULT_JVM_MAX_HEAP_MB: u32 = 512;
+
+#[derive(Debug, Clone)]
+pub struct BridgeConfig {
+    pub java_path: Option<PathBuf>,
+    pub jvm_max_heap_mb: u32,
+    pub call_timeout_secs: u64,
+    pub dns_provider: String,
+    pub custom_user_agent: Option<String>,
+    pub http_proxy_url: Option<String>,
+    pub allow_insecure_ssl: bool,
+}
+
+impl Default for BridgeConfig {
+    fn default() -> Self {
+        Self {
+            java_path: None,
+            jvm_max_heap_mb: DEFAULT_JVM_MAX_HEAP_MB,
+            call_timeout_secs: DEFAULT_RPC_TIMEOUT_SECS,
+            dns_provider: "system".to_string(),
+            custom_user_agent: None,
+            http_proxy_url: None,
+            allow_insecure_ssl: false,
+        }
+    }
+}
+
+impl BridgeConfig {
+    pub fn from_settings(settings: &AppSettings) -> Self {
+        Self {
+            java_path: settings
+                .java_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+            jvm_max_heap_mb: settings.jvm_max_heap_mb.max(128),
+            call_timeout_secs: settings.provider_timeout_secs.max(5),
+            dns_provider: if settings.dns_provider.trim().is_empty() {
+                "system".to_string()
+            } else {
+                settings.dns_provider.trim().to_string()
+            },
+            custom_user_agent: settings
+                .custom_user_agent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            http_proxy_url: settings
+                .http_proxy_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            allow_insecure_ssl: settings.allow_insecure_ssl,
+        }
+    }
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -82,7 +142,7 @@ pub struct SidecarBridge {
     jar_path: PathBuf,
     data_dir: PathBuf,
     cache_dir: PathBuf,
-    java_override: Option<PathBuf>,
+    config: BridgeConfig,
     java_path: PathBuf,
     java_version: Arc<Mutex<Option<String>>>,
     last_error: Arc<Mutex<Option<String>>>,
@@ -104,6 +164,20 @@ impl SidecarBridge {
         cache_dir: PathBuf,
         java_path: Option<PathBuf>,
     ) -> Result<Self> {
+        let config = BridgeConfig {
+            java_path,
+            ..Default::default()
+        };
+        Self::start_with_config(jar_path, data_dir, cache_dir, config).await
+    }
+
+    /// Starts the JVM `.cs3` sidecar runtime using an explicit `BridgeConfig`.
+    pub async fn start_with_config(
+        jar_path: PathBuf,
+        data_dir: PathBuf,
+        cache_dir: PathBuf,
+        config: BridgeConfig,
+    ) -> Result<Self> {
         if !jar_path.is_file() {
             return Err(anyhow!(
                 "cs3-runtime JAR does not exist: {}",
@@ -115,13 +189,13 @@ impl SidecarBridge {
         std::fs::create_dir_all(&cache_dir)
             .with_context(|| format!("Failed to create cache_dir {}", cache_dir.display()))?;
 
-        let resolved_java = discover_java(java_path.as_deref())?;
+        let resolved_java = discover_java(config.java_path.as_deref())?;
 
         let bridge = Self {
             jar_path,
             data_dir,
             cache_dir,
-            java_override: java_path,
+            config,
             java_path: resolved_java,
             java_version: Arc::new(Mutex::new(None)),
             last_error: Arc::new(Mutex::new(None)),
@@ -140,6 +214,10 @@ impl SidecarBridge {
         *bridge.cached_counts.lock().await = (ping_res.loaded_plugins, ping_res.providers);
 
         Ok(bridge)
+    }
+
+    pub fn config(&self) -> &BridgeConfig {
+        &self.config
     }
 
     pub async fn status(&self) -> RuntimeStatus {
@@ -393,31 +471,48 @@ impl SidecarBridge {
             }
         }
 
-        match tokio::time::timeout(DEFAULT_RPC_TIMEOUT, rx).await {
+        let call_timeout = Duration::from_secs(self.config.call_timeout_secs.max(5));
+        match tokio::time::timeout(call_timeout, rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_canceled)) => Err(anyhow!(BridgeError::Disconnected(
                 "Response channel closed".into()
             ))),
             Err(_) => {
                 pending_arc.lock().await.remove(&id);
-                Err(anyhow!(BridgeError::Timeout(DEFAULT_RPC_TIMEOUT)))
+                Err(anyhow!(BridgeError::Timeout(call_timeout)))
             }
         }
     }
 
     async fn spawn_process(&self) -> Result<()> {
-        let java_bin = discover_java(self.java_override.as_deref())
+        let java_bin = discover_java(self.config.java_path.as_deref())
             .unwrap_or_else(|_| self.java_path.clone());
 
+        let heap_mb = self.config.jvm_max_heap_mb.max(128);
         let mut cmd = Command::new(&java_bin);
-        cmd.arg("-Xmx512m")
+        cmd.arg(format!("-Xmx{heap_mb}m"))
             .arg("-jar")
             .arg(&self.jar_path)
             .arg("--data-dir")
             .arg(&self.data_dir)
             .arg("--cache-dir")
-            .arg(&self.cache_dir)
-            .stdin(Stdio::piped())
+            .arg(&self.cache_dir);
+
+        let dns = self.config.dns_provider.trim();
+        if !dns.is_empty() {
+            cmd.arg("--dns").arg(dns);
+        }
+        if let Some(ua) = self.config.custom_user_agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.arg("--user-agent").arg(ua);
+        }
+        if let Some(proxy) = self.config.http_proxy_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.arg("--proxy").arg(proxy);
+        }
+        if self.config.allow_insecure_ssl {
+            cmd.arg("--insecure-ssl");
+        }
+
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);

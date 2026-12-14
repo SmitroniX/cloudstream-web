@@ -9,6 +9,20 @@ use tauri::Manager;
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
+fn extract_deep_link_from_args() -> Option<String> {
+    std::env::args().skip(1).find_map(|arg| {
+        let trimmed = arg.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("cloudstreamrepo://") || lower.starts_with("cs3repo://") {
+            let normalized = cs_core::repo::normalize_repo_url(trimmed);
+            if !normalized.is_empty() {
+                return Some(normalized);
+            }
+        }
+        None
+    })
+}
+
 fn main() {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,cs_core=info,cs_proxy=info,cs_bridge=info"));
@@ -21,9 +35,21 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let handle = app.handle().clone();
-            let state = tauri::async_runtime::block_on(AppState::initialize(&handle))
-                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            let initial_deep_link = extract_deep_link_from_args();
+            let state = tauri::async_runtime::block_on(AppState::initialize(
+                &handle,
+                initial_deep_link,
+            ))
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
             app.manage(state);
+
+            let startup_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(state) = startup_handle.try_state::<AppState>() {
+                    state.run_startup_tasks().await;
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -34,6 +60,8 @@ fn main() {
             commands::add_repo,
             commands::remove_repo,
             commands::fetch_repo_plugins,
+            commands::preview_repo,
+            commands::fetch_suggested_repos,
             commands::list_installed_plugins,
             commands::install_plugin,
             commands::import_local_cs3,
@@ -41,6 +69,7 @@ fn main() {
             commands::uninstall_plugin,
             commands::check_plugin_updates,
             commands::list_providers,
+            commands::refresh_providers,
             commands::get_home_page,
             commands::search_provider,
             commands::search_all_providers,
@@ -64,6 +93,12 @@ fn main() {
             commands::open_downloads_folder,
             commands::get_settings,
             commands::save_settings,
+            commands::get_storage_stats,
+            commands::clear_dex_cache,
+            commands::export_backup,
+            commands::import_backup,
+            commands::register_protocol_handler,
+            commands::take_pending_deep_link,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

@@ -1,4 +1,5 @@
-use cs_bridge::{discover_java, SidecarBridge};
+use cs_bridge::{discover_java, BridgeConfig, SidecarBridge};
+use cs_core::models::AppSettings;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -41,7 +42,7 @@ import com.lagradost.cloudstream3.plugins.Plugin;
 import com.lagradost.cloudstream3.utils.ExtractorLink;
 import com.lagradost.cloudstream3.utils.ExtractorLinkType;
 import com.lagradost.cloudstream3.utils.Qualities;
-import com.lagradost.cloudstream3.utils.SubtitleFile;
+import com.lagradost.cloudstream3.SubtitleFile;
 import kotlin.Unit;
 import kotlin.coroutines.Continuation;
 import kotlin.jvm.functions.Function1;
@@ -382,5 +383,39 @@ async fn test_concurrent_rpc_and_missing_java_override() {
     assert_eq!(r3.unwrap()[0].name, "Result: beta");
     assert_eq!(r4.unwrap().sections[0].items[0].name, "Bridge Title p2");
 
+    bridge.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_sidecar_bridge_start_with_config_from_settings() {
+    let settings = AppSettings {
+        jvm_max_heap_mb: 384,
+        provider_timeout_secs: 45,
+        dns_provider: "cloudflare".to_string(),
+        custom_user_agent: Some("CustomAgent/2.0".to_string()),
+        allow_insecure_ssl: true,
+        ..Default::default()
+    };
+
+    let cfg = BridgeConfig::from_settings(&settings);
+    assert_eq!(cfg.jvm_max_heap_mb, 384);
+    assert_eq!(cfg.call_timeout_secs, 45);
+    assert_eq!(cfg.dns_provider, "cloudflare");
+    assert_eq!(cfg.custom_user_agent.as_deref(), Some("CustomAgent/2.0"));
+    assert!(cfg.allow_insecure_ssl);
+
+    let temp = TempDir::new().unwrap();
+    let jar_path = fat_jar_path();
+    let bridge = SidecarBridge::start_with_config(
+        jar_path,
+        temp.path().join("data"),
+        temp.path().join("cache"),
+        cfg,
+    )
+    .await
+    .expect("SidecarBridge::start_with_config should succeed");
+
+    let ping = bridge.ping().await.expect("ping should succeed");
+    assert!(ping.ok);
     bridge.shutdown().await.unwrap();
 }

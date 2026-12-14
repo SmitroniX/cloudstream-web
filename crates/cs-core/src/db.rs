@@ -1,6 +1,8 @@
 use crate::models::{
-    AppSettings, DownloadTask, InstalledPlugin, LibraryItem, RepositoryConfig, WatchProgress,
+    AppSettings, BackupBundle, DownloadTask, InstalledPlugin, LibraryItem, RepositoryConfig,
+    WatchProgress,
 };
+pub use crate::paths::{clear_dex_cache, compute_storage_stats};
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -126,6 +128,11 @@ impl Database {
             CREATE TABLE IF NOT EXISTS settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             );
             ",
         )
@@ -585,6 +592,63 @@ impl Database {
              ON CONFLICT(id) DO UPDATE SET json = excluded.json",
             params![json],
         )?;
+        Ok(())
+    }
+
+    // --- Metadata ---
+
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("DB lock poisoned: {e}"))?;
+        conn.query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("DB lock poisoned: {e}"))?;
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    // --- Backup & Restore ---
+
+    pub fn export_backup(&self) -> Result<BackupBundle> {
+        Ok(BackupBundle {
+            version: 1,
+            exported_at: chrono::Utc::now().timestamp(),
+            repos: self.list_repos()?,
+            installed_plugins: self.list_installed_plugins()?,
+            library: self.list_library()?,
+            watch_history: self.list_watch_history()?,
+            settings: self.get_settings()?,
+        })
+    }
+
+    pub fn import_backup(&self, bundle: &BackupBundle) -> Result<()> {
+        for repo in &bundle.repos {
+            self.upsert_repo(repo)?;
+        }
+        for item in &bundle.library {
+            self.upsert_library_item(item)?;
+        }
+        for wp in &bundle.watch_history {
+            self.upsert_watch_progress(wp)?;
+        }
+        self.save_settings(&bundle.settings)?;
         Ok(())
     }
 }

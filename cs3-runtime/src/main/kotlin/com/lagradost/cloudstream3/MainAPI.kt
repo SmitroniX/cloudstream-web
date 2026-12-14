@@ -3,17 +3,30 @@
 package com.lagradost.cloudstream3
 
 import android.util.Base64
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.json.JsonMapper
+import com.fasterxml.jackson.module.kotlin.kotlinModule
 import com.lagradost.cloudstream3.utils.AppUtils
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
-import com.lagradost.cloudstream3.utils.SubtitleFile
 import com.lagradost.cloudstream3.utils.getQualityFromName
-import com.lagradost.nicehttp.Requests
+import kotlinx.serialization.json.Json
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.util.Date
 import java.util.EnumSet
 
-val app: Requests = Requests()
+val json: Json = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    coerceInputValues = true
+}
+
+val mapper: JsonMapper = JsonMapper.builder()
+    .addModule(kotlinModule())
+    .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+    .configure(DeserializationFeature.ACCEPT_SINGLE_VALUE_AS_ARRAY, true)
+    .build()
 
 open class MainAPI {
     open var name: String = "MainAPI"
@@ -101,26 +114,26 @@ fun mainPageOf(vararg elements: Pair<String, String>): List<MainPageData> {
     return elements.map { (data, name) -> MainPageData(name = name, data = data) }
 }
 
-fun MainAPI.newHomePageResponse(
+fun newHomePageResponse(
     name: String,
     list: List<SearchResponse>,
-    hasNext: Boolean = false
+    hasNext: Boolean? = null
 ): HomePageResponse {
-    return HomePageResponse(listOf(HomePageList(name, list)), hasNext)
+    return HomePageResponse(listOf(HomePageList(name, list)), hasNext ?: list.isNotEmpty())
 }
 
-fun MainAPI.newHomePageResponse(
+fun newHomePageResponse(
     list: HomePageList,
-    hasNext: Boolean = false
+    hasNext: Boolean? = null
 ): HomePageResponse {
-    return HomePageResponse(listOf(list), hasNext)
+    return HomePageResponse(listOf(list), hasNext ?: list.list.isNotEmpty())
 }
 
-fun MainAPI.newHomePageResponse(
+fun newHomePageResponse(
     list: List<HomePageList>,
-    hasNext: Boolean = false
+    hasNext: Boolean? = null
 ): HomePageResponse {
-    return HomePageResponse(list, hasNext)
+    return HomePageResponse(list, hasNext ?: list.any { it.list.isNotEmpty() })
 }
 
 fun newSearchResponseList(
@@ -194,11 +207,11 @@ suspend fun MainAPI.newMovieLoadResponse(
     name: String,
     url: String,
     type: TvType = TvType.Movie,
-    dataUrl: Any?,
+    dataUrl: String?,
     initializer: suspend MovieLoadResponse.() -> Unit = {}
 ): MovieLoadResponse {
     val fixedUrl = fixUrl(url)
-    val fixedData = dataUrl?.toString()?.let { if (it.startsWith("http") || it.startsWith("/")) fixUrl(it) else it } ?: fixedUrl
+    val fixedData = dataUrl?.let { if (it.startsWith("http") || it.startsWith("/")) fixUrl(it) else it } ?: fixedUrl
     return MovieLoadResponse(
         name = fixTitle(name),
         url = fixedUrl,
@@ -258,13 +271,34 @@ suspend fun MainAPI.newLiveStreamLoadResponse(
 }
 
 fun MainAPI.newEpisode(
-    data: Any,
-    fix: Boolean = true,
+    data: Any?,
     initializer: Episode.() -> Unit = {}
 ): Episode {
-    val raw = data.toString()
+    return newEpisode(data, true, initializer)
+}
+
+fun MainAPI.newEpisode(
+    data: Any?,
+    fix: Boolean,
+    initializer: Episode.() -> Unit = {}
+): Episode {
+    val raw = data?.toString() ?: ""
     val fixed = if (fix && (raw.startsWith("http") || raw.startsWith("/"))) fixUrl(raw) else raw
     return Episode(data = fixed).apply(initializer)
+}
+
+suspend fun newSubtitleFile(
+    lang: String,
+    url: String,
+    initializer: suspend SubtitleFile.() -> Unit = {}
+): SubtitleFile {
+    return SubtitleFile(lang = lang, url = url).apply { initializer() }
+}
+
+fun Episode.addDate(date: Date?) {
+    if (date != null) {
+        this.date = date.time
+    }
 }
 
 fun AnimeLoadResponse.addEpisodes(status: DubStatus, episodes: List<Episode>) {
@@ -285,6 +319,16 @@ fun AnimeSearchResponse.addDubStatus(dubStatus: DubStatus, episodes: Int? = null
 
 fun AnimeSearchResponse.addDubStatus(isDub: Boolean, episodes: Int? = null) {
     addDubStatus(if (isDub) DubStatus.Dubbed else DubStatus.Subbed, episodes)
+}
+
+fun AnimeSearchResponse.addDubStatus(
+    isDub: Boolean,
+    isSub: Boolean,
+    dubEpisodes: Int? = null,
+    subEpisodes: Int? = null
+) {
+    if (isDub) addDubStatus(DubStatus.Dubbed, dubEpisodes)
+    if (isSub) addDubStatus(DubStatus.Subbed, subEpisodes)
 }
 
 fun SearchResponse.addQuality(qualityString: String?) {
@@ -342,8 +386,7 @@ fun base64Encode(string: String): String {
 }
 
 fun logError(throwable: Throwable) {
-    System.err.println("[PluginError] ${throwable::class.java.simpleName}: ${throwable.message}")
-    throwable.printStackTrace(System.err)
+    com.lagradost.cloudstream3.mvvm.logError(throwable)
 }
 
 fun <T> safeApiCall(apiCall: () -> T): T? {

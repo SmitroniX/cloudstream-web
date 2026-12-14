@@ -211,7 +211,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
             alt={details.name}
             className="h-full w-full object-cover opacity-30 blur-md scale-105"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/80 to-[#090B10]/55" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[var(--bg-stage)] via-[var(--bg-stage)]/80 to-[var(--bg-stage)]/55" />
         </div>
 
         <div className="relative mx-auto max-w-6xl px-6 pt-5 pb-8">
@@ -226,7 +226,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
 
           <div className="flex flex-col gap-6 md:flex-row">
             {/* Crisp Poster */}
-            <div className="h-72 w-48 shrink-0 overflow-hidden rounded-xl border border-white/15 bg-[#11141D] shadow-2xl">
+            <div className="h-72 w-48 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-[var(--bg-card)] shadow-2xl">
               <ProxiedImage
                 src={details.posterUrl}
                 alt={details.name}
@@ -237,7 +237,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
             {/* Metadata */}
             <div className="flex-1 min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="rounded-md bg-blue-500/20 px-2.5 py-0.5 font-medium text-blue-300 border border-blue-400/25">
+                <span className="rounded-full bg-[var(--accent-brand-soft)] px-3 py-0.5 font-semibold text-[var(--accent-brand)]">
                   {details.apiName}
                 </span>
                 <span className="rounded-md bg-white/10 px-2.5 py-0.5 text-slate-200">
@@ -304,7 +304,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                         startSecs: movieProg?.positionSecs ?? 0,
                       })
                     }
-                    className="inline-flex items-center gap-2 rounded-xl bg-blue-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-500/30 transition-colors hover:bg-blue-400"
+                    className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-6 py-2.5 text-sm font-semibold text-[#14171C] shadow-lg transition-colors hover:bg-[var(--accent-brand-hover)]"
                   >
                     <Play className="h-4 w-4 fill-current" />
                     {movieProg && movieProg.positionSecs > 10
@@ -315,7 +315,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                   <button
                     type="button"
                     onClick={() => openEpisodeExtractor(details.episodes[0], 0)}
-                    className="inline-flex items-center gap-2 rounded-xl bg-blue-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-500/30 transition-colors hover:bg-blue-400"
+                    className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-6 py-2.5 text-sm font-semibold text-[#14171C] shadow-lg transition-colors hover:bg-[var(--accent-brand-hover)]"
                   >
                     <Play className="h-4 w-4 fill-current" />
                     Play Episode 1
@@ -323,10 +323,10 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                 ) : null}
 
                 {/* Library Status Selector */}
-                <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#11141D] px-3 py-1.5">
+                <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-[var(--bg-control)] px-3.5 py-2">
                   <Bookmark
                     className={`h-4 w-4 ${
-                      libraryEntry ? 'fill-blue-400 text-blue-400' : 'text-slate-400'
+                      libraryEntry ? 'fill-[#F5B82E] text-[#F5B82E]' : 'text-[var(--text-secondary)]'
                     }`}
                   />
                   <select
@@ -381,10 +381,10 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                       key={s}
                       type="button"
                       onClick={() => setSelectedSeason(s)}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                      className={`rounded-full px-3.5 py-1.5 text-xs transition-colors ${
                         selectedSeason === s
-                          ? 'bg-blue-500 text-white'
-                          : 'border border-white/[0.08] bg-[#11141D] text-slate-300 hover:bg-[#181C28]'
+                          ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)]'
+                          : 'bg-[var(--bg-control)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
                       }`}
                     >
                       Season {s}
@@ -406,10 +406,10 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                 return (
                   <div
                     key={`${ep.data}-${idx}`}
-                    className="group flex items-center gap-3.5 overflow-hidden rounded-xl border border-white/[0.07] bg-[#11141D] p-3 transition-colors hover:border-blue-400/35 hover:bg-[#151924]"
+                    className="group flex items-center gap-3.5 overflow-hidden rounded-2xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3 transition-colors hover:border-white/20"
                   >
                     {/* Episode thumbnail */}
-                    <div className="relative h-16 w-28 shrink-0 overflow-hidden rounded-lg bg-[#090B10]">
+                    <div className="relative h-16 w-28 shrink-0 overflow-hidden rounded-xl bg-[var(--bg-control)]">
                       <ProxiedImage
                         src={ep.posterUrl ?? details.posterUrl}
                         alt={ep.name}
@@ -419,7 +419,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                       {pct > 0 && (
                         <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
                           <div
-                            className="h-full bg-blue-500"
+                            className="h-full bg-[var(--accent-brand)]"
                             style={{ width: `${pct}%` }}
                           />
                         </div>
@@ -427,7 +427,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 text-xs text-blue-300 font-medium">
+                      <div className="flex items-center gap-2 text-xs font-medium text-[var(--accent-brand)]">
                         <span>
                           {ep.season != null ? `S${ep.season} ` : ''}
                           E{ep.episode ?? idx + 1}
@@ -453,7 +453,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                         type="button"
                         onClick={() => openEpisodeExtractor(ep, idxInAll)}
                         title="Play Episode"
-                        className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-500 text-white transition-colors hover:bg-blue-400"
+                        className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent-brand)] text-[#14171C] transition-colors hover:bg-[var(--accent-brand-hover)]"
                       >
                         <Play className="h-4 w-4 fill-current pl-0.5" />
                       </button>
@@ -461,7 +461,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                         type="button"
                         onClick={() => openEpisodeExtractor(ep, idxInAll)}
                         title="Extract / Download"
-                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 bg-[#181C28] text-slate-300 transition-colors hover:border-white/25 hover:text-white"
+                        className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-control)] text-white transition-colors hover:bg-[var(--bg-control-hover)]"
                       >
                         <Download className="h-4 w-4" />
                       </button>

@@ -102,6 +102,12 @@ public class Context {
         return null;
     }
 
+    public void startActivity(Intent intent) {
+        if (intent != null) {
+            System.err.println("[Context.startActivity] action=" + intent.getAction() + " data=" + intent.getData());
+        }
+    }
+
     public int checkSelfPermission(String permission) {
         return 0;
     }

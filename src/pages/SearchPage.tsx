@@ -110,7 +110,7 @@ export function SearchPage() {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Search Controls Header */}
-      <div className="border-b border-white/[0.07] bg-[#0B0D14]/60 px-6 py-4 space-y-3">
+      <div className="border-b border-white/[0.06] bg-[var(--bg-stage)] px-6 py-4 space-y-3">
         <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-3">
           <div className="relative flex-1 min-w-[240px]">
             <SearchIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -119,22 +119,22 @@ export function SearchPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search titles..."
-              className="h-10 w-full rounded-xl border border-white/10 bg-[#11141D] pl-10 pr-4 text-sm text-white placeholder:text-slate-500 focus:border-blue-500/60 focus:outline-none"
+              className="h-10 w-full rounded-full bg-[var(--bg-control)] pl-10 pr-4 text-sm text-white placeholder:text-[var(--text-muted)] focus:bg-[var(--bg-control-hover)] focus:outline-none"
             />
           </div>
 
           {/* Scope Toggle */}
-          <div className="flex rounded-xl border border-white/10 bg-[#11141D] p-1">
+          <div className="flex rounded-full bg-[var(--bg-control)] p-1">
             <button
               type="button"
               onClick={() => {
                 setScope('active');
                 if (query.trim()) runSearch(query, 'active', 1, false);
               }}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs transition-colors ${
                 scope === 'active'
-                  ? 'bg-blue-500 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)]'
+                  : 'font-medium text-[var(--text-secondary)] hover:text-white'
               }`}
             >
               <Globe className="h-3.5 w-3.5" />
@@ -146,10 +146,10 @@ export function SearchPage() {
                 setScope('all');
                 if (query.trim()) runSearch(query, 'all', 1, false);
               }}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs transition-colors ${
                 scope === 'all'
-                  ? 'bg-blue-500 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)]'
+                  : 'font-medium text-[var(--text-secondary)] hover:text-white'
               }`}
             >
               <Layers className="h-3.5 w-3.5" />
@@ -160,7 +160,7 @@ export function SearchPage() {
           <button
             type="submit"
             disabled={loading || !query.trim()}
-            className="h-10 rounded-xl bg-blue-500 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-400 disabled:opacity-50"
+            className="h-10 rounded-full bg-[var(--accent-brand)] px-6 text-xs font-semibold text-[#14171C] transition-colors hover:bg-[var(--accent-brand-hover)] disabled:opacity-50"
           >
             Search
           </button>
@@ -173,10 +173,10 @@ export function SearchPage() {
               key={type}
               type="button"
               onClick={() => setSelectedType(type)}
-              className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+              className={`rounded-full px-3.5 py-1.5 text-xs transition-colors ${
                 selectedType === type
-                  ? 'bg-blue-500/20 text-blue-300 border border-blue-400/30'
-                  : 'bg-[#11141D] text-slate-400 border border-white/[0.07] hover:text-slate-200'
+                  ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)]'
+                  : 'bg-[var(--bg-control)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
               }`}
             >
               {type}
@@ -209,7 +209,7 @@ export function SearchPage() {
       <div className="flex-1 overflow-y-auto px-6 py-5">
         {loading ? (
           <div className="flex flex-col items-center justify-center py-20 text-slate-400">
-            <Loader2 className="mb-3 h-7 w-7 animate-spin text-blue-400" />
+            <Loader2 className="mb-3 h-7 w-7 animate-spin text-[var(--accent-brand)]" />
             <p className="text-sm">
               Searching {scope === 'all' ? 'all active providers' : activeProvider}...
             </p>

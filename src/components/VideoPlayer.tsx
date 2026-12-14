@@ -4,13 +4,17 @@ import {
   Captions,
   ChevronRight,
   ExternalLink,
+  FastForward,
   Gauge,
   Layers,
   Loader2,
   Maximize,
+  Maximize2,
   Minimize,
   Pause,
   Play,
+  RotateCcw,
+  RotateCw,
   SkipForward,
   Volume2,
   VolumeX,
@@ -18,6 +22,7 @@ import {
 } from 'lucide-react';
 import * as api from '../api/tauri';
 import { useApp, type PlaybackSession } from '../context/AppContext';
+import type { ResizeMode } from '../types/cloudstream';
 import { extractErrorMessage, formatDuration, qualityLabel } from '../utils/format';
 
 interface VideoPlayerProps {
@@ -26,7 +31,23 @@ interface VideoPlayerProps {
   onSessionChange: (next: PlaybackSession) => void;
 }
 
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const RESIZE_MODES: ResizeMode[] = ['contain', 'cover', 'fill'];
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  const r = parseInt(full.slice(0, 2), 16) || 0;
+  const g = parseInt(full.slice(2, 4), 16) || 0;
+  const b = parseInt(full.slice(4, 6), 16) || 0;
+  return `rgba(${r}, ${g}, ${b}, ${Math.min(1, Math.max(0, alpha))})`;
+}
 
 export function VideoPlayer({
   session,
@@ -44,8 +65,13 @@ export function VideoPlayer({
     Array<{ lang: string; src: string }>
   >([]);
   const [selectedSubIndex, setSelectedSubIndex] = useState<number>(
-    session.subtitles.length > 0 ? 0 : -1,
+    settings.autoLoadSubtitles && session.subtitles.length > 0 ? 0 : -1,
   );
+  const [activeCueLines, setActiveCueLines] = useState<string[]>([]);
+  const [subtitleDelayMs, setSubtitleDelayMs] = useState<number>(
+    settings.subtitleDelayMs ?? 0,
+  );
+
   const [loadingStream, setLoadingStream] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
 
@@ -54,7 +80,12 @@ export function VideoPlayer({
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState(1);
+  const [playbackRate, setPlaybackRate] = useState(
+    settings.defaultPlaybackSpeed || 1,
+  );
+  const [resizeMode, setResizeMode] = useState<ResizeMode>(
+    settings.resizeMode || 'contain',
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [activeDrawer, setActiveDrawer] = useState<
@@ -62,7 +93,17 @@ export function VideoPlayer({
   >(null);
   const [nextEpBusy, setNextEpBusy] = useState(false);
 
+  const seekStep = Math.max(1, settings.seekStepSecs || 10);
+  const skipIntroSecs = Math.max(0, settings.skipIntroSecs || 0);
   const activeLink = session.links[session.selectedLinkIndex] ?? session.links[0];
+
+  useEffect(() => {
+    setSubtitleDelayMs(settings.subtitleDelayMs ?? 0);
+  }, [settings.subtitleDelayMs]);
+
+  useEffect(() => {
+    setResizeMode(settings.resizeMode || 'contain');
+  }, [settings.resizeMode]);
 
   const persistProgress = useCallback(
     (pos?: number, dur?: number) => {
@@ -137,11 +178,14 @@ export function VideoPlayer({
           (s): s is { lang: string; src: string } => s !== null,
         );
         setSubtitleUrls(validSubs);
-        if (validSubs.length > 0) {
+        if (settings.autoLoadSubtitles && validSubs.length > 0) {
+          const prefLang = (
+            settings.preferredSubtitleLanguage ||
+            settings.preferredLanguage ||
+            'en'
+          ).toLowerCase();
           const prefIdx = validSubs.findIndex((s) =>
-            s.lang
-              .toLowerCase()
-              .includes(settings.preferredLanguage.toLowerCase()),
+            s.lang.toLowerCase().includes(prefLang),
           );
           setSelectedSubIndex(prefIdx >= 0 ? prefIdx : 0);
         } else {
@@ -157,7 +201,13 @@ export function VideoPlayer({
     return () => {
       cancelled = true;
     };
-  }, [activeLink, session.subtitles, settings.preferredLanguage]);
+  }, [
+    activeLink,
+    session.subtitles,
+    settings.autoLoadSubtitles,
+    settings.preferredLanguage,
+    settings.preferredSubtitleLanguage,
+  ]);
 
   // Attach hls.js or native <video> source
   useEffect(() => {
@@ -213,15 +263,52 @@ export function VideoPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [streamSrc]);
 
-  // Apply subtitle track active mode
+  // Keep native textTracks parsed in 'hidden' mode so our custom styled subtitle overlay
+  // renders with exact fontFamily, bgColor, edgeStyle, bottomOffset, and delayMs.
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     const tracks = video.textTracks;
     for (let i = 0; i < tracks.length; i += 1) {
-      tracks[i].mode = i === selectedSubIndex ? 'showing' : 'hidden';
+      tracks[i].mode = i === selectedSubIndex ? 'hidden' : 'disabled';
+    }
+    if (selectedSubIndex < 0) {
+      setActiveCueLines([]);
     }
   }, [selectedSubIndex, subtitleUrls]);
+
+  // Sync active subtitle cues with subtitleDelayMs
+  const updateSubtitleOverlay = useCallback(
+    (timeSecs: number) => {
+      const video = videoRef.current;
+      if (!video || selectedSubIndex < 0) {
+        setActiveCueLines([]);
+        return;
+      }
+      const track = video.textTracks[selectedSubIndex];
+      if (!track || !track.cues) {
+        setActiveCueLines([]);
+        return;
+      }
+      const adjustedTime = timeSecs - subtitleDelayMs / 1000;
+      const lines: string[] = [];
+      for (let i = 0; i < track.cues.length; i += 1) {
+        const cue = track.cues[i] as VTTCue;
+        if (adjustedTime >= cue.startTime && adjustedTime <= cue.endTime) {
+          if (cue.text) {
+            const stripped = cue.text.replace(/<[^>]+>/g, '').trim();
+            if (stripped) lines.push(stripped);
+          }
+        }
+      }
+      setActiveCueLines(lines);
+    },
+    [selectedSubIndex, subtitleDelayMs],
+  );
+
+  useEffect(() => {
+    updateSubtitleOverlay(currentTime);
+  }, [currentTime, subtitleDelayMs, selectedSubIndex, updateSubtitleOverlay]);
 
   // Periodic watch progress save every 5 seconds while playing
   useEffect(() => {
@@ -260,6 +347,21 @@ export function VideoPlayer({
     revealHud();
   }, [revealHud]);
 
+  const seekBy = useCallback(
+    (deltaSecs: number) => {
+      const video = videoRef.current;
+      if (!video) return;
+      const maxTime = Number.isFinite(video.duration) && video.duration > 0
+        ? video.duration
+        : video.currentTime + Math.max(0, deltaSecs);
+      const next = Math.min(maxTime, Math.max(0, video.currentTime + deltaSecs));
+      video.currentTime = next;
+      setCurrentTime(next);
+      revealHud();
+    },
+    [revealHud],
+  );
+
   const toggleMute = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -287,7 +389,7 @@ export function VideoPlayer({
     onClose();
   }, [onClose, persistProgress]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts respecting settings.seekStepSecs
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const video = videoRef.current;
@@ -299,16 +401,11 @@ export function VideoPlayer({
           break;
         case 'ArrowLeft':
           e.preventDefault();
-          video.currentTime = Math.max(0, video.currentTime - 10);
-          revealHud();
+          seekBy(-seekStep);
           break;
         case 'ArrowRight':
           e.preventDefault();
-          video.currentTime = Math.min(
-            video.duration || video.currentTime + 10,
-            video.currentTime + 10,
-          );
-          revealHud();
+          seekBy(seekStep);
           break;
         case 'ArrowUp': {
           e.preventDefault();
@@ -352,14 +449,23 @@ export function VideoPlayer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeDrawer, handleClose, revealHud, toggleFullscreen, toggleMute, togglePlay]);
+  }, [
+    activeDrawer,
+    handleClose,
+    revealHud,
+    seekBy,
+    seekStep,
+    toggleFullscreen,
+    toggleMute,
+    togglePlay,
+  ]);
 
   const hasNextEpisode =
-    session.episodes &&
+    session.episodes != null &&
     session.currentEpisodeIndex != null &&
     session.currentEpisodeIndex < session.episodes.length - 1;
 
-  const handleNextEpisode = async () => {
+  const handleNextEpisode = useCallback(async () => {
     if (!session.episodes || session.currentEpisodeIndex == null) return;
     const nextIdx = session.currentEpisodeIndex + 1;
     const nextEp = session.episodes[nextIdx];
@@ -393,7 +499,7 @@ export function VideoPlayer({
     } finally {
       setNextEpBusy(false);
     }
-  };
+  }, [notify, onSessionChange, persistProgress, session]);
 
   const handleOpenExternal = async () => {
     if (!activeLink) return;
@@ -427,16 +533,42 @@ export function VideoPlayer({
     }
   };
 
-  const cueStyleCss = useMemo(() => {
-    const bgAlpha = Math.min(1, Math.max(0, settings.subtitleBgOpacity));
-    return `
-      .cs-theater-video::cue {
-        font-size: ${settings.subtitleFontSize}px;
-        color: ${settings.subtitleColor};
-        background-color: rgba(0, 0, 0, ${bgAlpha});
-      }
-    `;
-  }, [settings.subtitleBgOpacity, settings.subtitleColor, settings.subtitleFontSize]);
+  const cycleResizeMode = () => {
+    const idx = RESIZE_MODES.indexOf(resizeMode);
+    const next = RESIZE_MODES[(idx + 1) % RESIZE_MODES.length];
+    setResizeMode(next);
+    revealHud();
+  };
+
+  const subtitleFontCss = useMemo(() => {
+    if (settings.subtitleFontFamily === 'serif') {
+      return 'Georgia, Cambria, "Times New Roman", serif';
+    }
+    if (settings.subtitleFontFamily === 'mono') {
+      return 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    }
+    return 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  }, [settings.subtitleFontFamily]);
+
+  const subtitleShadowCss = useMemo(() => {
+    if (settings.subtitleEdgeStyle === 'outline') {
+      return '-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000';
+    }
+    if (settings.subtitleEdgeStyle === 'none') return 'none';
+    return '0 2px 6px rgba(0, 0, 0, 0.95)';
+  }, [settings.subtitleEdgeStyle]);
+
+  const subtitleBgCss = useMemo(
+    () => hexToRgba(settings.subtitleBgColor || '#000000', settings.subtitleBgOpacity),
+    [settings.subtitleBgColor, settings.subtitleBgOpacity],
+  );
+
+  const objectFitClass =
+    resizeMode === 'cover'
+      ? 'object-cover'
+      : resizeMode === 'fill'
+      ? 'object-fill'
+      : 'object-contain';
 
   return (
     <div
@@ -444,8 +576,6 @@ export function VideoPlayer({
       onMouseMove={revealHud}
       className="fixed inset-0 z-[60] flex flex-col bg-black select-none"
     >
-      <style>{cueStyleCss}</style>
-
       {/* Video Surface */}
       <div
         onClick={togglePlay}
@@ -460,11 +590,20 @@ export function VideoPlayer({
             setPlaying(false);
             persistProgress();
           }}
-          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onEnded={() => {
+            if (settings.autoPlayNext && hasNextEpisode && !nextEpBusy) {
+              handleNextEpisode();
+            }
+          }}
+          onTimeUpdate={(e) => {
+            const t = e.currentTarget.currentTime;
+            setCurrentTime(t);
+            updateSubtitleOverlay(t);
+          }}
           onDurationChange={(e) => setDuration(e.currentTarget.duration)}
           onWaiting={() => setLoadingStream(true)}
           onPlaying={() => setLoadingStream(false)}
-          className="cs-theater-video h-full w-full object-contain"
+          className={`cs-theater-video h-full w-full ${objectFitClass}`}
         >
           {subtitleUrls.map((sub, idx) => (
             <track
@@ -477,16 +616,42 @@ export function VideoPlayer({
           ))}
         </video>
 
+        {/* Styled Subtitle Overlay */}
+        {activeCueLines.length > 0 && (
+          <div
+            className="pointer-events-none absolute inset-x-8 flex flex-col items-center gap-1 text-center"
+            style={{
+              bottom: `${Math.max(16, settings.subtitleBottomOffset || 48)}px`,
+            }}
+          >
+            {activeCueLines.map((line, idx) => (
+              <span
+                key={idx}
+                className="max-w-4xl whitespace-pre-line rounded-lg px-3.5 py-1 leading-snug"
+                style={{
+                  fontSize: `${settings.subtitleFontSize}px`,
+                  fontFamily: subtitleFontCss,
+                  color: settings.subtitleColor,
+                  backgroundColor: subtitleBgCss,
+                  textShadow: subtitleShadowCss,
+                }}
+              >
+                {line}
+              </span>
+            ))}
+          </div>
+        )}
+
         {loadingStream && !streamError && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30">
-            <Loader2 className="h-10 w-10 animate-spin text-blue-400" />
+            <Loader2 className="h-10 w-10 animate-spin text-[var(--accent-brand)]" />
           </div>
         )}
 
         {streamError && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute max-w-md rounded-2xl border border-red-500/30 bg-[#11141D]/95 p-6 text-center shadow-2xl"
+            className="absolute max-w-md rounded-2xl border border-red-500/30 bg-[#14171C]/95 p-6 text-center shadow-2xl"
           >
             <p className="text-sm font-semibold text-red-300">Playback Error</p>
             <p className="mt-1.5 text-xs text-slate-300">{streamError}</p>
@@ -494,14 +659,14 @@ export function VideoPlayer({
               <button
                 type="button"
                 onClick={() => setActiveDrawer('sources')}
-                className="rounded-lg bg-blue-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-400"
+                className="rounded-full bg-[var(--accent-brand)] px-4 py-1.5 text-xs font-semibold text-[#14171C] hover:bg-[var(--accent-brand-hover)]"
               >
                 Switch Source
               </button>
               <button
                 type="button"
                 onClick={handleClose}
-                className="rounded-lg border border-white/10 px-3.5 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+                className="rounded-full border border-white/10 px-4 py-1.5 text-xs text-slate-200 hover:bg-white/10"
               >
                 Close
               </button>
@@ -516,11 +681,11 @@ export function VideoPlayer({
           hudVisible || !playing ? 'opacity-100' : 'opacity-0'
         }`}
       >
-        <div className="pointer-events-auto flex items-center gap-3 min-w-0">
+        <div className="pointer-events-auto flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={handleClose}
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-white backdrop-blur-md hover:bg-white/20"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-md hover:bg-white/20"
           >
             <X className="h-5 w-5" />
           </button>
@@ -539,7 +704,7 @@ export function VideoPlayer({
           <button
             type="button"
             onClick={handleOpenExternal}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-black/50 px-3 py-1.5 text-xs font-medium text-slate-100 backdrop-blur-md hover:bg-white/15"
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/50 px-3.5 py-1.5 text-xs font-medium text-slate-100 backdrop-blur-md hover:bg-white/15"
           >
             <ExternalLink className="h-3.5 w-3.5" />
             External Player
@@ -550,12 +715,14 @@ export function VideoPlayer({
       {/* Bottom HUD */}
       <div
         className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-6 pt-8 pb-5 transition-opacity duration-300 ${
-          hudVisible || !playing || activeDrawer ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          hudVisible || !playing || activeDrawer
+            ? 'opacity-100'
+            : 'pointer-events-none opacity-0'
         }`}
       >
         {/* Seek Bar */}
         <div className="mb-3 flex items-center gap-3">
-          <span className="w-12 text-right text-xs font-mono text-slate-200">
+          <span className="w-12 text-right font-mono text-xs text-slate-200">
             {formatDuration(currentTime)}
           </span>
           <input
@@ -569,9 +736,9 @@ export function VideoPlayer({
               if (videoRef.current) videoRef.current.currentTime = next;
               setCurrentTime(next);
             }}
-            className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-white/20 accent-blue-500"
+            className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-white/20 accent-[#F5B82E]"
           />
-          <span className="w-12 text-xs font-mono text-slate-400">
+          <span className="w-12 font-mono text-xs text-slate-400">
             {formatDuration(duration)}
           </span>
         </div>
@@ -582,7 +749,7 @@ export function VideoPlayer({
             <button
               type="button"
               onClick={togglePlay}
-              className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-500 text-white hover:bg-blue-400"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-brand)] text-[#14171C] hover:bg-[var(--accent-brand-hover)]"
             >
               {playing ? (
                 <Pause className="h-5 w-5 fill-current" />
@@ -591,12 +758,44 @@ export function VideoPlayer({
               )}
             </button>
 
+            <button
+              type="button"
+              onClick={() => seekBy(-seekStep)}
+              title={`Rewind ${seekStep}s`}
+              className="inline-flex h-9 items-center gap-1 rounded-full bg-white/10 px-2.5 text-xs font-medium text-white hover:bg-white/20"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>{seekStep}s</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => seekBy(seekStep)}
+              title={`Forward ${seekStep}s`}
+              className="inline-flex h-9 items-center gap-1 rounded-full bg-white/10 px-2.5 text-xs font-medium text-white hover:bg-white/20"
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+              <span>{seekStep}s</span>
+            </button>
+
+            {skipIntroSecs > 0 && (
+              <button
+                type="button"
+                onClick={() => seekBy(skipIntroSecs)}
+                title={`Skip Intro (+${skipIntroSecs}s)`}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-white/15 px-3 text-xs font-semibold text-white backdrop-blur-md hover:bg-white/25"
+              >
+                <FastForward className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+                Skip Intro (+{skipIntroSecs}s)
+              </button>
+            )}
+
             {hasNextEpisode && (
               <button
                 type="button"
                 disabled={nextEpBusy}
                 onClick={handleNextEpisode}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-50"
               >
                 {nextEpBusy ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -607,11 +806,11 @@ export function VideoPlayer({
               </button>
             )}
 
-            <div className="ml-2 flex items-center gap-2">
+            <div className="ml-1 flex items-center gap-2">
               <button
                 type="button"
                 onClick={toggleMute}
-                className="rounded-lg p-2 text-slate-200 hover:bg-white/10"
+                className="rounded-full p-2 text-slate-200 hover:bg-white/10"
               >
                 {muted || volume === 0 ? (
                   <VolumeX className="h-4 w-4" />
@@ -634,7 +833,7 @@ export function VideoPlayer({
                   setVolume(val);
                   setMuted(val === 0);
                 }}
-                className="h-1 w-20 cursor-pointer accent-blue-400"
+                className="h-1 w-20 cursor-pointer accent-[#F5B82E]"
               />
             </div>
           </div>
@@ -642,10 +841,20 @@ export function VideoPlayer({
           <div className="relative flex items-center gap-2">
             <button
               type="button"
+              onClick={cycleResizeMode}
+              title={`Resize mode: ${resizeMode}`}
+              className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium capitalize text-slate-100 hover:bg-white/20"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              {resizeMode}
+            </button>
+
+            <button
+              type="button"
               onClick={() =>
                 setActiveDrawer((d) => (d === 'speed' ? null : 'speed'))
               }
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-medium text-slate-100 hover:bg-white/20"
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-white/20"
             >
               <Gauge className="h-3.5 w-3.5" />
               {playbackRate}x
@@ -656,9 +865,9 @@ export function VideoPlayer({
               onClick={() =>
                 setActiveDrawer((d) => (d === 'subtitles' ? null : 'subtitles'))
               }
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
                 selectedSubIndex >= 0
-                  ? 'bg-blue-500/25 text-blue-200 border border-blue-400/30'
+                  ? 'border border-[#F5B82E]/40 bg-[#F5B82E]/20 text-[#F5B82E]'
                   : 'bg-white/10 text-slate-100 hover:bg-white/20'
               }`}
             >
@@ -671,7 +880,7 @@ export function VideoPlayer({
               onClick={() =>
                 setActiveDrawer((d) => (d === 'sources' ? null : 'sources'))
               }
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-medium text-slate-100 hover:bg-white/20"
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-white/20"
             >
               <Layers className="h-3.5 w-3.5" />
               {qualityLabel(activeLink?.quality)}
@@ -680,7 +889,7 @@ export function VideoPlayer({
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="rounded-lg bg-white/10 p-2 text-slate-100 hover:bg-white/20"
+              className="rounded-full bg-white/10 p-2 text-slate-100 hover:bg-white/20"
             >
               {isFullscreen ? (
                 <Minimize className="h-4 w-4" />
@@ -691,7 +900,7 @@ export function VideoPlayer({
 
             {/* Popover Drawers */}
             {activeDrawer === 'speed' && (
-              <div className="absolute right-0 bottom-12 w-36 rounded-xl border border-white/10 bg-[#11141D]/95 p-1.5 shadow-2xl backdrop-blur-md">
+              <div className="absolute right-0 bottom-12 w-36 rounded-2xl border border-white/10 bg-[#14171C]/95 p-1.5 shadow-2xl backdrop-blur-md">
                 {SPEEDS.map((spd) => (
                   <button
                     key={spd}
@@ -701,9 +910,9 @@ export function VideoPlayer({
                       if (videoRef.current) videoRef.current.playbackRate = spd;
                       setActiveDrawer(null);
                     }}
-                    className={`flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-xs ${
+                    className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs ${
                       playbackRate === spd
-                        ? 'bg-blue-500/20 text-blue-300 font-semibold'
+                        ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
                         : 'text-slate-200 hover:bg-white/[0.06]'
                     }`}
                   >
@@ -715,16 +924,36 @@ export function VideoPlayer({
             )}
 
             {activeDrawer === 'subtitles' && (
-              <div className="absolute right-0 bottom-12 max-h-60 w-56 overflow-y-auto rounded-xl border border-white/10 bg-[#11141D]/95 p-1.5 shadow-2xl backdrop-blur-md">
+              <div className="absolute right-0 bottom-12 max-h-72 w-64 overflow-y-auto rounded-2xl border border-white/10 bg-[#14171C]/95 p-2 shadow-2xl backdrop-blur-md space-y-1">
+                <div className="mb-1.5 flex items-center justify-between rounded-xl bg-white/[0.05] px-2.5 py-1.5 text-[11px]">
+                  <span className="text-slate-300">Delay: {subtitleDelayMs}ms</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSubtitleDelayMs((d) => d - 250)}
+                      className="rounded bg-white/10 px-1.5 py-0.5 text-white hover:bg-white/20"
+                    >
+                      -250
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSubtitleDelayMs((d) => d + 250)}
+                      className="rounded bg-white/10 px-1.5 py-0.5 text-white hover:bg-white/20"
+                    >
+                      +250
+                    </button>
+                  </div>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
                     setSelectedSubIndex(-1);
                     setActiveDrawer(null);
                   }}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-xs ${
+                  className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs ${
                     selectedSubIndex === -1
-                      ? 'bg-blue-500/20 text-blue-300 font-semibold'
+                      ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
                       : 'text-slate-200 hover:bg-white/[0.06]'
                   }`}
                 >
@@ -738,9 +967,9 @@ export function VideoPlayer({
                       setSelectedSubIndex(idx);
                       setActiveDrawer(null);
                     }}
-                    className={`flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-xs ${
+                    className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs ${
                       selectedSubIndex === idx
-                        ? 'bg-blue-500/20 text-blue-300 font-semibold'
+                        ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
                         : 'text-slate-200 hover:bg-white/[0.06]'
                     }`}
                   >
@@ -751,7 +980,7 @@ export function VideoPlayer({
             )}
 
             {activeDrawer === 'sources' && (
-              <div className="absolute right-0 bottom-12 max-h-64 w-72 overflow-y-auto rounded-xl border border-white/10 bg-[#11141D]/95 p-1.5 shadow-2xl backdrop-blur-md">
+              <div className="absolute right-0 bottom-12 max-h-64 w-72 overflow-y-auto rounded-2xl border border-white/10 bg-[#14171C]/95 p-1.5 shadow-2xl backdrop-blur-md">
                 {session.links.map((link, idx) => (
                   <button
                     key={`${link.url}-${idx}`}
@@ -765,14 +994,14 @@ export function VideoPlayer({
                       });
                       setActiveDrawer(null);
                     }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs ${
                       idx === session.selectedLinkIndex
-                        ? 'bg-blue-500/20 text-blue-300 font-semibold'
+                        ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
                         : 'text-slate-200 hover:bg-white/[0.06]'
                     }`}
                   >
                     <span className="truncate">{link.name || link.source}</span>
-                    <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px]">
+                    <span className="shrink-0 rounded-full bg-white/10 px-2 py-0.5 text-[10px]">
                       {qualityLabel(link.quality)}
                     </span>
                   </button>

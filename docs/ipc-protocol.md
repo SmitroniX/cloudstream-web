@@ -289,22 +289,119 @@ Error Response (1 line JSON + `\n`):
 ```
 `status` values: `"queued"`, `"downloading"`, `"completed"`, `"failed"`, `"cancelled"`.
 
-### `AppSettings`
+### `AppSettings` (All fields `#[serde(default)]` for backward compatibility)
 ```json
 {
+  "theme": "serivia",
+  "startupTab": "home",
+  "preferredLanguage": "en",
+  "preferredLanguages": ["en"],
+  "confirmOnExit": false,
+
   "playerMode": "builtin",
   "customPlayerPath": null,
-  "javaPath": null,
-  "subtitleFontSize": 20,
-  "subtitleColor": "#FFFFFF",
-  "subtitleBgOpacity": 0.65,
   "preferredQuality": 1080,
-  "preferredLanguage": "en",
+  "defaultPlaybackSpeed": 1.0,
+  "seekStepSecs": 10,
+  "skipIntroSecs": 85,
+  "autoPlayNext": true,
+  "rememberTrackPrefs": true,
+  "resizeMode": "contain",
+  "resumeThresholdSecs": 10,
+
+  "autoLoadSubtitles": true,
+  "preferredSubtitleLanguage": "en",
+  "subtitleFontSize": 20,
+  "subtitleFontFamily": "sans",
+  "subtitleColor": "#FFFFFF",
+  "subtitleBgColor": "#000000",
+  "subtitleBgOpacity": 0.65,
+  "subtitleEdgeStyle": "shadow",
+  "subtitleBottomOffset": 48,
+  "subtitleDelayMs": 0,
+
+  "posterSize": "normal",
+  "showContinueWatchingInSidebar": true,
+  "showRatings": true,
+  "showQualityBadges": true,
+  "heroAutoRotateSecs": 8,
+  "compactSidebar": false,
+  "enableNsfw": false,
+
+  "autoUpdatePlugins": true,
+  "providerTimeoutSecs": 60,
+  "preferDub": false,
+  "hideDownPlugins": false,
+  "concurrentSearchLimit": 6,
+
+  "dnsProvider": "system",
+  "customUserAgent": null,
+  "httpProxyUrl": null,
+  "allowInsecureSsl": false,
+
   "downloadDir": "/abs/path/downloads",
-  "autoUpdatePlugins": true
+  "maxConcurrentDownloads": 2,
+  "downloadFormat": "mp4",
+
+  "javaPath": null,
+  "jvmMaxHeapMb": 512
 }
 ```
-`playerMode` values: `"builtin"`, `"mpv"`, `"vlc"`, `"custom"`.
+Enum values:
+- `theme`: `"serivia"` | `"amoled"` | `"slate"`
+- `startupTab`: `"home"` | `"search"` | `"library"`
+- `playerMode`: `"builtin"` | `"mpv"` | `"vlc"` | `"custom"`
+- `resizeMode`: `"contain"` | `"cover"` | `"fill"`
+- `subtitleFontFamily`: `"sans"` | `"serif"` | `"mono"`
+- `subtitleEdgeStyle`: `"shadow"` | `"outline"` | `"none"`
+- `dnsProvider`: `"system"` | `"cloudflare"` | `"google"` | `"adguard"` | `"quad9"`
+- `downloadFormat`: `"mp4"` | `"ts"`
+
+### `SuggestedRepo`
+```json
+{
+  "name": "raghav repo",
+  "url": "cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json",
+  "rawUrl": "https://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json",
+  "description": "Optional summary",
+  "language": "en",
+  "iconUrl": null
+}
+```
+
+### `RepoPreview`
+```json
+{
+  "repo": RepositoryConfig,
+  "plugins": [SitePlugin],
+  "alreadyInstalled": false
+}
+```
+
+### `StorageStats`
+```json
+{
+  "dbBytes": 131072,
+  "pluginsBytes": 2048000,
+  "dexCacheBytes": 4096000,
+  "downloadsBytes": 0,
+  "dataDir": "/abs/path/data",
+  "downloadsDir": "/abs/path/downloads"
+}
+```
+
+### `BackupBundle`
+```json
+{
+  "version": 1,
+  "exportedAt": 1734190000,
+  "repos": [RepositoryConfig],
+  "installedPlugins": [InstalledPlugin],
+  "library": [LibraryItem],
+  "watchHistory": [WatchProgress],
+  "settings": AppSettings
+}
+```
 
 ---
 
@@ -317,6 +414,8 @@ Error Response (1 line JSON + `\n`):
 - `add_repo(url: String) -> RepositoryConfig`
 - `remove_repo(repo_id: String) -> ()`
 - `fetch_repo_plugins(repo_url: String) -> Vec<SitePlugin>`
+- `preview_repo(url: String) -> RepoPreview`
+- `fetch_suggested_repos() -> Vec<SuggestedRepo>`
 - `list_installed_plugins() -> Vec<InstalledPlugin>`
 - `install_plugin(plugin: SitePlugin) -> InstalledPlugin`
 - `import_local_cs3(file_path: String) -> InstalledPlugin`
@@ -324,6 +423,7 @@ Error Response (1 line JSON + `\n`):
 - `uninstall_plugin(internal_name: String) -> ()`
 - `check_plugin_updates() -> Vec<SitePlugin>`
 - `list_providers() -> Vec<ProviderInfo>`
+- `refresh_providers() -> Vec<ProviderInfo>`
 - `get_home_page(api_name: String, page: u32) -> HomePageResponse`
 - `search_provider(api_name: String, query: String, page: u32) -> Vec<SearchItem>`
 - `search_all_providers(query: String) -> Vec<SearchItem>`
@@ -347,3 +447,16 @@ Error Response (1 line JSON + `\n`):
 - `open_downloads_folder() -> ()`
 - `get_settings() -> AppSettings`
 - `save_settings(settings: AppSettings) -> AppSettings`
+- `get_storage_stats() -> StorageStats`
+- `clear_dex_cache() -> u64`
+- `export_backup(file_path: String) -> BackupBundle`
+- `import_backup(file_path: String) -> BackupBundle`
+- `register_protocol_handler() -> String`
+- `take_pending_deep_link() -> Option<String>`
+
+---
+
+## 4. Tauri Events (`src-tauri` -> `src/`)
+
+- `"plugins-loaded"`: payload `Vec<ProviderInfo>` — emitted once startup plugin loading finishes (and on plugin install/toggle/uninstall/runtime restart) so `HomePage` auto-fetches without manual navigation.
+- `"deep-link-repo"`: payload `String` (normalized URL) — emitted when a `cloudstreamrepo://` URI arrives.

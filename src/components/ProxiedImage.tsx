@@ -23,7 +23,7 @@ export function ProxiedImage({
   if (!resolved || failed) {
     return (
       <div
-        className={`flex items-center justify-center bg-[#141824] text-slate-600 ${className}`}
+        className={`flex items-center justify-center bg-[var(--bg-control)] text-[var(--text-muted)] ${className}`}
       >
         {fallback ?? <Film className="h-7 w-7 opacity-40" />}
       </div>

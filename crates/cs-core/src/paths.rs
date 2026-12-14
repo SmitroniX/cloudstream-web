@@ -1,7 +1,9 @@
+use crate::models::StorageStats;
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
+use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct AppPaths {
@@ -63,4 +65,81 @@ impl AppPaths {
         }
         Ok(())
     }
+}
+
+/// Compute disk usage statistics for CloudStream Desktop data and download directories.
+pub fn compute_storage_stats(paths: &AppPaths, download_dir: &Path) -> StorageStats {
+    let mut db_bytes = file_size(&paths.db_path);
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = OsString::from(paths.db_path.as_os_str());
+        sidecar.push(suffix);
+        db_bytes = db_bytes.saturating_add(file_size(Path::new(&sidecar)));
+    }
+
+    StorageStats {
+        db_bytes,
+        plugins_bytes: dir_size(&paths.plugins_dir),
+        dex_cache_bytes: dir_size(&paths.dex_cache_dir),
+        downloads_bytes: dir_size(download_dir),
+        data_dir: paths.data_dir.to_string_lossy().into_owned(),
+        downloads_dir: download_dir.to_string_lossy().into_owned(),
+    }
+}
+
+/// Delete all cached DEX/JAR conversion artifacts in `paths.dex_cache_dir` and return freed bytes.
+pub fn clear_dex_cache(paths: &AppPaths) -> Result<u64> {
+    if !paths.dex_cache_dir.exists() {
+        fs::create_dir_all(&paths.dex_cache_dir).with_context(|| {
+            format!(
+                "Failed to create dex_cache_dir: {}",
+                paths.dex_cache_dir.display()
+            )
+        })?;
+        return Ok(0);
+    }
+
+    let mut freed_bytes: u64 = 0;
+    for entry in fs::read_dir(&paths.dex_cache_dir).with_context(|| {
+        format!(
+            "Failed to read dex_cache_dir: {}",
+            paths.dex_cache_dir.display()
+        )
+    })? {
+        let entry = entry?;
+        let path = entry.path();
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            freed_bytes = freed_bytes.saturating_add(dir_size(&path));
+            fs::remove_dir_all(&path)
+                .with_context(|| format!("Failed to remove cache dir: {}", path.display()))?;
+        } else {
+            freed_bytes = freed_bytes.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
+            fs::remove_file(&path)
+                .with_context(|| format!("Failed to remove cache file: {}", path.display()))?;
+        }
+    }
+
+    Ok(freed_bytes)
+}
+
+fn file_size(path: &Path) -> u64 {
+    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            total = total.saturating_add(dir_size(&entry.path()));
+        } else if ft.is_file() {
+            total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
+        }
+    }
+    total
 }

@@ -73,26 +73,6 @@ enum class SearchQuality(val value: Int? = null) {
     FourK(Qualities.P2160.value)
 }
 
-class Score private constructor(private val raw: Double) {
-    fun toDouble(): Double = raw
-    fun toFloat(): Float = raw.toFloat()
-    fun toInt(): Int = raw.toInt()
-    override fun toString(): String = raw.toString()
-
-    companion object {
-        @JvmStatic
-        fun from10(value: Number?): Score? = value?.toDouble()?.let { Score(it) }
-
-        @JvmStatic
-        fun from100(value: Number?): Score? = value?.toDouble()?.let { Score(it / 10.0) }
-
-        @JvmStatic
-        fun from(value: String?): Score? = value?.trim()?.toDoubleOrNull()?.let {
-            if (it > 10.0) Score(it / 10.0) else Score(it)
-        }
-    }
-}
-
 enum class ActorRole {
     Main,
     Supporting,
@@ -151,7 +131,8 @@ data class MovieSearchResponse @JvmOverloads constructor(
     override var id: Int? = null,
     override var quality: SearchQuality? = null,
     override var posterHeaders: Map<String, String>? = null,
-    override var score: Score? = null
+    override var score: Score? = null,
+    var otherName: String? = null
 ) : SearchResponse
 
 data class TvSeriesSearchResponse @JvmOverloads constructor(
@@ -165,7 +146,8 @@ data class TvSeriesSearchResponse @JvmOverloads constructor(
     override var id: Int? = null,
     override var quality: SearchQuality? = null,
     override var posterHeaders: Map<String, String>? = null,
-    override var score: Score? = null
+    override var score: Score? = null,
+    var otherName: String? = null
 ) : SearchResponse
 
 data class AnimeSearchResponse @JvmOverloads constructor(
@@ -180,7 +162,8 @@ data class AnimeSearchResponse @JvmOverloads constructor(
     override var id: Int? = null,
     override var quality: SearchQuality? = null,
     override var posterHeaders: Map<String, String>? = null,
-    override var score: Score? = null
+    override var score: Score? = null,
+    var otherName: String? = null
 ) : SearchResponse
 
 data class LiveSearchResponse @JvmOverloads constructor(
@@ -205,7 +188,8 @@ data class TorrentSearchResponse @JvmOverloads constructor(
     override var id: Int? = null,
     override var quality: SearchQuality? = null,
     override var posterHeaders: Map<String, String>? = null,
-    override var score: Score? = null
+    override var score: Score? = null,
+    var otherName: String? = null
 ) : SearchResponse
 
 data class SearchResponseList @JvmOverloads constructor(
@@ -283,14 +267,14 @@ interface LoadResponse {
 
     companion object {
         @JvmStatic
-        fun LoadResponse.addTrailer(url: String?, referer: String? = null, raw: Boolean = false) {
+        suspend fun LoadResponse.addTrailer(url: String?, referer: String? = null, raw: Boolean = false) {
             if (!url.isNullOrBlank()) {
                 trailers.add(TrailerData(url, referer, raw))
             }
         }
 
         @JvmStatic
-        fun LoadResponse.addTrailers(urls: List<String>?) {
+        suspend fun LoadResponse.addTrailers(urls: List<String>?) {
             urls?.forEach { addTrailer(it) }
         }
 

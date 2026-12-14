@@ -14,18 +14,19 @@ use uuid::Uuid;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-/// Detects installed external media players (`mpv`, `vlc`, `ffplay`) on Windows and Linux.
+/// Detects installed external media players (`mpv`, `vlc`, `ffplay`) on Windows and Linux
+/// using silent filesystem checks (never spawning player binaries).
 pub fn detect_external_players() -> Vec<DetectedPlayer> {
     let specs = [
-        ("mpv", "mpv", &["--version"][..]),
-        ("vlc", "VLC Media Player", &["--version"][..]),
-        ("ffplay", "FFplay", &["-version"][..]),
+        ("mpv", "mpv"),
+        ("vlc", "VLC Media Player"),
+        ("ffplay", "FFplay"),
     ];
 
     let mut found = Vec::new();
-    for (id, name, probe_args) in specs {
+    for (id, name) in specs {
         if let Some(path) = find_player_executable(id) {
-            if verify_player_binary(&path, probe_args) {
+            if is_executable_file(&path) {
                 found.push(DetectedPlayer {
                     id: id.to_string(),
                     name: name.to_string(),
@@ -319,7 +320,7 @@ fn find_player_executable(id: &str) -> Option<PathBuf> {
         }
     }
 
-    candidates.into_iter().find(|p| p.is_file())
+    candidates.into_iter().find(|p| is_executable_file(p))
 }
 
 fn find_in_path(binary: &str) -> Option<PathBuf> {
@@ -328,18 +329,18 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
         #[cfg(windows)]
         {
             let direct = dir.join(binary);
-            if direct.is_file() {
+            if is_executable_file(&direct) {
                 return Some(direct);
             }
             let exe = dir.join(format!("{binary}.exe"));
-            if exe.is_file() {
+            if is_executable_file(&exe) {
                 return Some(exe);
             }
         }
         #[cfg(not(windows))]
         {
             let direct = dir.join(binary);
-            if direct.is_file() {
+            if is_executable_file(&direct) {
                 return Some(direct);
             }
         }
@@ -347,22 +348,22 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
     None
 }
 
-fn verify_player_binary(path: &Path, probe_args: &[&str]) -> bool {
-    let mut cmd = Command::new(path);
-    cmd.args(probe_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
     }
-
-    // Flatpak wrappers or GUI players should still return cleanly for --version,
-    // or at minimum spawn successfully.
-    cmd.status().map(|s| s.success()).unwrap_or(false)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            return meta.permissions().mode() & 0o111 != 0;
+        }
+        false
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 fn make_mpv_ipc_endpoint() -> String {

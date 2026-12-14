@@ -61,7 +61,7 @@ export function DownloadsPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] bg-[#0B0D14]/60 px-6 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] bg-[var(--bg-stage)] px-6 py-4">
         <div>
           <h1 className="text-xl font-bold text-white">Downloads</h1>
           <p className="mt-0.5 text-xs text-slate-400">
@@ -72,9 +72,9 @@ export function DownloadsPage() {
         <button
           type="button"
           onClick={handleOpenFolder}
-          className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#11141D] px-4 py-2 text-xs font-medium text-slate-200 hover:border-blue-400/40 hover:bg-[#181C28]"
+          className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-control)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--bg-control-hover)]"
         >
-          <FolderOpen className="h-4 w-4 text-blue-400" />
+          <FolderOpen className="h-4 w-4 text-[var(--accent-brand)]" />
           Open Downloads Folder
         </button>
       </div>
@@ -102,7 +102,7 @@ export function DownloadsPage() {
               return (
                 <div
                   key={task.id}
-                  className="rounded-xl border border-white/[0.07] bg-[#11141D] p-4"
+                  className="rounded-2xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-4"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">

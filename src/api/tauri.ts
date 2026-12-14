@@ -1,37 +1,53 @@
 import { invoke } from '@tauri-apps/api/core';
-import type {
-  AppSettings,
-  DetectedPlayer,
-  DownloadTask,
-  HomePageResponse,
-  InstalledPlugin,
-  LibraryItem,
-  LoadLinksResult,
-  MediaDetails,
-  ProviderInfo,
-  RepositoryConfig,
-  RuntimeStatus,
-  SearchItem,
-  SitePlugin,
-  WatchProgress,
+import {
+  DEFAULT_APP_SETTINGS,
+  type AppSettings,
+  type BackupBundle,
+  type DetectedPlayer,
+  type DownloadTask,
+  type HomePageResponse,
+  type InstalledPlugin,
+  type LibraryItem,
+  type LoadLinksResult,
+  type MediaDetails,
+  type ProviderInfo,
+  type RepoPreview,
+  type RepositoryConfig,
+  type RuntimeStatus,
+  type SearchItem,
+  type SitePlugin,
+  type StorageStats,
+  type SuggestedRepo,
+  type WatchProgress,
 } from '../types/cloudstream';
 
 export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-const DEFAULT_SETTINGS: AppSettings = {
-  playerMode: 'builtin',
-  customPlayerPath: null,
-  javaPath: null,
-  subtitleFontSize: 20,
-  subtitleColor: '#FFFFFF',
-  subtitleBgOpacity: 0.65,
-  preferredQuality: 1080,
-  preferredLanguage: 'en',
-  downloadDir: '',
-  autoUpdatePlugins: true,
-};
+/**
+ * Normalizes `cloudstreamrepo://...` and `cs3repo://...` deep-link URLs to `https://...`.
+ */
+export function normalizeRepoUrl(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('cloudstreamrepo://https://')) {
+    return trimmed.slice('cloudstreamrepo://'.length);
+  }
+  if (trimmed.startsWith('cloudstreamrepo://http://')) {
+    return trimmed.slice('cloudstreamrepo://'.length);
+  }
+  if (trimmed.startsWith('cloudstreamrepo://')) {
+    return `https://${trimmed.slice('cloudstreamrepo://'.length)}`;
+  }
+  if (trimmed.startsWith('cs3repo://https://') || trimmed.startsWith('cs3repo://http://')) {
+    return trimmed.slice('cs3repo://'.length);
+  }
+  if (trimmed.startsWith('cs3repo://')) {
+    return `https://${trimmed.slice('cs3repo://'.length)}`;
+  }
+  return trimmed;
+}
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauriEnv()) {
@@ -72,7 +88,7 @@ export async function listRepos(): Promise<RepositoryConfig[]> {
 }
 
 export async function addRepo(url: string): Promise<RepositoryConfig> {
-  return call<RepositoryConfig>('add_repo', { url });
+  return call<RepositoryConfig>('add_repo', { url: normalizeRepoUrl(url) });
 }
 
 export async function removeRepo(repoId: string): Promise<void> {
@@ -80,7 +96,29 @@ export async function removeRepo(repoId: string): Promise<void> {
 }
 
 export async function fetchRepoPlugins(repoUrl: string): Promise<SitePlugin[]> {
-  return call<SitePlugin[]>('fetch_repo_plugins', { repoUrl });
+  return call<SitePlugin[]>('fetch_repo_plugins', {
+    repoUrl: normalizeRepoUrl(repoUrl),
+  });
+}
+
+export async function previewRepo(url: string): Promise<RepoPreview> {
+  return call<RepoPreview>('preview_repo', { url: normalizeRepoUrl(url) });
+}
+
+export async function fetchSuggestedRepos(): Promise<SuggestedRepo[]> {
+  if (!isTauriEnv()) {
+    return [
+      {
+        name: 'raghav repo',
+        url: 'cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json',
+        rawUrl: 'https://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json',
+        description: 'Default pre-seeded community repository',
+        language: 'en',
+        iconUrl: null,
+      },
+    ];
+  }
+  return call<SuggestedRepo[]>('fetch_suggested_repos');
 }
 
 export async function listInstalledPlugins(): Promise<InstalledPlugin[]> {
@@ -116,6 +154,11 @@ export async function checkPluginUpdates(): Promise<SitePlugin[]> {
 export async function listProviders(): Promise<ProviderInfo[]> {
   if (!isTauriEnv()) return [];
   return call<ProviderInfo[]>('list_providers');
+}
+
+export async function refreshProviders(): Promise<ProviderInfo[]> {
+  if (!isTauriEnv()) return [];
+  return call<ProviderInfo[]>('refresh_providers');
 }
 
 export async function getHomePage(
@@ -304,13 +347,51 @@ export async function openDownloadsFolder(): Promise<void> {
   return call<void>('open_downloads_folder');
 }
 
-// Settings commands
+// Settings, Storage, Backup & Protocol commands
 export async function getSettings(): Promise<AppSettings> {
-  if (!isTauriEnv()) return DEFAULT_SETTINGS;
-  return call<AppSettings>('get_settings');
+  if (!isTauriEnv()) return DEFAULT_APP_SETTINGS;
+  const loaded = await call<Partial<AppSettings>>('get_settings');
+  return { ...DEFAULT_APP_SETTINGS, ...loaded };
 }
 
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
   if (!isTauriEnv()) return settings;
-  return call<AppSettings>('save_settings', { settings });
+  const saved = await call<Partial<AppSettings>>('save_settings', { settings });
+  return { ...DEFAULT_APP_SETTINGS, ...saved };
+}
+
+export async function getStorageStats(): Promise<StorageStats> {
+  if (!isTauriEnv()) {
+    return {
+      dbBytes: 0,
+      pluginsBytes: 0,
+      dexCacheBytes: 0,
+      downloadsBytes: 0,
+      dataDir: 'Browser preview',
+      downloadsDir: 'Browser preview',
+    };
+  }
+  return call<StorageStats>('get_storage_stats');
+}
+
+export async function clearDexCache(): Promise<number> {
+  if (!isTauriEnv()) return 0;
+  return call<number>('clear_dex_cache');
+}
+
+export async function exportBackup(filePath: string): Promise<BackupBundle> {
+  return call<BackupBundle>('export_backup', { filePath });
+}
+
+export async function importBackup(filePath: string): Promise<BackupBundle> {
+  return call<BackupBundle>('import_backup', { filePath });
+}
+
+export async function registerProtocolHandler(): Promise<string> {
+  return call<string>('register_protocol_handler');
+}
+
+export async function takePendingDeepLink(): Promise<string | null> {
+  if (!isTauriEnv()) return null;
+  return call<string | null>('take_pending_deep_link');
 }

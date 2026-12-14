@@ -13,6 +13,110 @@ fn default_link_type() -> String {
     "Video".to_string()
 }
 
+fn default_theme() -> String {
+    "serivia".to_string()
+}
+
+fn default_startup_tab() -> String {
+    "home".to_string()
+}
+
+fn default_preferred_language() -> String {
+    "en".to_string()
+}
+
+fn default_preferred_languages() -> Vec<String> {
+    vec!["en".to_string()]
+}
+
+fn default_player_mode() -> String {
+    "builtin".to_string()
+}
+
+fn default_preferred_quality() -> u32 {
+    1080
+}
+
+fn default_playback_speed() -> f64 {
+    1.0
+}
+
+fn default_seek_step_secs() -> u32 {
+    10
+}
+
+fn default_skip_intro_secs() -> u32 {
+    85
+}
+
+fn default_resize_mode() -> String {
+    "contain".to_string()
+}
+
+fn default_resume_threshold_secs() -> u32 {
+    10
+}
+
+fn default_subtitle_font_size() -> u32 {
+    20
+}
+
+fn default_subtitle_font_family() -> String {
+    "sans".to_string()
+}
+
+fn default_subtitle_color() -> String {
+    "#FFFFFF".to_string()
+}
+
+fn default_subtitle_bg_color() -> String {
+    "#000000".to_string()
+}
+
+fn default_subtitle_bg_opacity() -> f64 {
+    0.65
+}
+
+fn default_subtitle_edge_style() -> String {
+    "shadow".to_string()
+}
+
+fn default_subtitle_bottom_offset() -> u32 {
+    48
+}
+
+fn default_poster_size() -> String {
+    "normal".to_string()
+}
+
+fn default_hero_auto_rotate_secs() -> u32 {
+    8
+}
+
+fn default_provider_timeout_secs() -> u64 {
+    60
+}
+
+fn default_concurrent_search_limit() -> u32 {
+    6
+}
+
+fn default_dns_provider() -> String {
+    "system".to_string()
+}
+
+fn default_max_concurrent_downloads() -> u32 {
+    2
+}
+
+fn default_download_format() -> String {
+    "mp4".to_string()
+}
+
+fn default_jvm_max_heap_mb() -> u32 {
+    512
+}
+
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     T: Default + Deserialize<'de>,
@@ -315,35 +419,231 @@ pub struct DownloadTask {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    // General
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_startup_tab")]
+    pub startup_tab: String,
+    #[serde(default = "default_preferred_language")]
+    pub preferred_language: String,
+    #[serde(default = "default_preferred_languages")]
+    pub preferred_languages: Vec<String>,
+    #[serde(default)]
+    pub confirm_on_exit: bool,
+
+    // Player
+    #[serde(default = "default_player_mode")]
     pub player_mode: String,
     #[serde(default)]
     pub custom_player_path: Option<String>,
+    #[serde(default = "default_preferred_quality")]
+    pub preferred_quality: u32,
+    #[serde(default = "default_playback_speed")]
+    pub default_playback_speed: f64,
+    #[serde(default = "default_seek_step_secs")]
+    pub seek_step_secs: u32,
+    #[serde(default = "default_skip_intro_secs")]
+    pub skip_intro_secs: u32,
+    #[serde(default = "default_true")]
+    pub auto_play_next: bool,
+    #[serde(default = "default_true")]
+    pub remember_track_prefs: bool,
+    #[serde(default = "default_resize_mode")]
+    pub resize_mode: String,
+    #[serde(default = "default_resume_threshold_secs")]
+    pub resume_threshold_secs: u32,
+
+    // Subtitles
+    #[serde(default = "default_true")]
+    pub auto_load_subtitles: bool,
+    #[serde(default = "default_preferred_language")]
+    pub preferred_subtitle_language: String,
+    #[serde(default = "default_subtitle_font_size")]
+    pub subtitle_font_size: u32,
+    #[serde(default = "default_subtitle_font_family")]
+    pub subtitle_font_family: String,
+    #[serde(default = "default_subtitle_color")]
+    pub subtitle_color: String,
+    #[serde(default = "default_subtitle_bg_color")]
+    pub subtitle_bg_color: String,
+    #[serde(default = "default_subtitle_bg_opacity")]
+    pub subtitle_bg_opacity: f64,
+    #[serde(default = "default_subtitle_edge_style")]
+    pub subtitle_edge_style: String,
+    #[serde(default = "default_subtitle_bottom_offset")]
+    pub subtitle_bottom_offset: u32,
+    #[serde(default)]
+    pub subtitle_delay_ms: i32,
+
+    // Layout
+    #[serde(default = "default_poster_size")]
+    pub poster_size: String,
+    #[serde(default = "default_true")]
+    pub show_continue_watching_in_sidebar: bool,
+    #[serde(default = "default_true")]
+    pub show_ratings: bool,
+    #[serde(default = "default_true")]
+    pub show_quality_badges: bool,
+    #[serde(default = "default_hero_auto_rotate_secs")]
+    pub hero_auto_rotate_secs: u32,
+    #[serde(default)]
+    pub compact_sidebar: bool,
+    #[serde(default)]
+    pub enable_nsfw: bool,
+
+    // Extensions
+    #[serde(default = "default_true")]
+    pub auto_update_plugins: bool,
+    #[serde(default = "default_provider_timeout_secs")]
+    pub provider_timeout_secs: u64,
+    #[serde(default)]
+    pub prefer_dub: bool,
+    #[serde(default)]
+    pub hide_down_plugins: bool,
+    #[serde(default = "default_concurrent_search_limit")]
+    pub concurrent_search_limit: u32,
+
+    // Network
+    #[serde(default = "default_dns_provider")]
+    pub dns_provider: String,
+    #[serde(default)]
+    pub custom_user_agent: Option<String>,
+    #[serde(default)]
+    pub http_proxy_url: Option<String>,
+    #[serde(default)]
+    pub allow_insecure_ssl: bool,
+
+    // Downloads
+    #[serde(default)]
+    pub download_dir: String,
+    #[serde(default = "default_max_concurrent_downloads")]
+    pub max_concurrent_downloads: u32,
+    #[serde(default = "default_download_format")]
+    pub download_format: String,
+
+    // Runtime
     #[serde(default)]
     pub java_path: Option<String>,
-    pub subtitle_font_size: u32,
-    pub subtitle_color: String,
-    pub subtitle_bg_opacity: f64,
-    pub preferred_quality: u32,
-    pub preferred_language: String,
-    pub download_dir: String,
-    pub auto_update_plugins: bool,
+    #[serde(default = "default_jvm_max_heap_mb")]
+    pub jvm_max_heap_mb: u32,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            player_mode: "builtin".to_string(),
+            theme: default_theme(),
+            startup_tab: default_startup_tab(),
+            preferred_language: default_preferred_language(),
+            preferred_languages: default_preferred_languages(),
+            confirm_on_exit: false,
+
+            player_mode: default_player_mode(),
             custom_player_path: None,
-            java_path: None,
-            subtitle_font_size: 20,
-            subtitle_color: "#FFFFFF".to_string(),
-            subtitle_bg_opacity: 0.65,
-            preferred_quality: 1080,
-            preferred_language: "en".to_string(),
-            download_dir: String::new(),
+            preferred_quality: default_preferred_quality(),
+            default_playback_speed: default_playback_speed(),
+            seek_step_secs: default_seek_step_secs(),
+            skip_intro_secs: default_skip_intro_secs(),
+            auto_play_next: true,
+            remember_track_prefs: true,
+            resize_mode: default_resize_mode(),
+            resume_threshold_secs: default_resume_threshold_secs(),
+
+            auto_load_subtitles: true,
+            preferred_subtitle_language: default_preferred_language(),
+            subtitle_font_size: default_subtitle_font_size(),
+            subtitle_font_family: default_subtitle_font_family(),
+            subtitle_color: default_subtitle_color(),
+            subtitle_bg_color: default_subtitle_bg_color(),
+            subtitle_bg_opacity: default_subtitle_bg_opacity(),
+            subtitle_edge_style: default_subtitle_edge_style(),
+            subtitle_bottom_offset: default_subtitle_bottom_offset(),
+            subtitle_delay_ms: 0,
+
+            poster_size: default_poster_size(),
+            show_continue_watching_in_sidebar: true,
+            show_ratings: true,
+            show_quality_badges: true,
+            hero_auto_rotate_secs: default_hero_auto_rotate_secs(),
+            compact_sidebar: false,
+            enable_nsfw: false,
+
             auto_update_plugins: true,
+            provider_timeout_secs: default_provider_timeout_secs(),
+            prefer_dub: false,
+            hide_down_plugins: false,
+            concurrent_search_limit: default_concurrent_search_limit(),
+
+            dns_provider: default_dns_provider(),
+            custom_user_agent: None,
+            http_proxy_url: None,
+            allow_insecure_ssl: false,
+
+            download_dir: String::new(),
+            max_concurrent_downloads: default_max_concurrent_downloads(),
+            download_format: default_download_format(),
+
+            java_path: None,
+            jvm_max_heap_mb: default_jvm_max_heap_mb(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestedRepo {
+    pub name: String,
+    pub url: String,
+    pub raw_url: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoPreview {
+    pub repo: RepositoryConfig,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub plugins: Vec<SitePlugin>,
+    #[serde(default)]
+    pub already_installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageStats {
+    #[serde(default)]
+    pub db_bytes: u64,
+    #[serde(default)]
+    pub plugins_bytes: u64,
+    #[serde(default)]
+    pub dex_cache_bytes: u64,
+    #[serde(default)]
+    pub downloads_bytes: u64,
+    #[serde(default)]
+    pub data_dir: String,
+    #[serde(default)]
+    pub downloads_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupBundle {
+    pub version: u32,
+    pub exported_at: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub repos: Vec<RepositoryConfig>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub installed_plugins: Vec<InstalledPlugin>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub library: Vec<LibraryItem>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub watch_history: Vec<WatchProgress>,
+    #[serde(default)]
+    pub settings: AppSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

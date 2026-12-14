@@ -1,13 +1,17 @@
 import {
-  Bookmark,
+  Clapperboard,
   Download,
+  Heart,
   Home,
+  Play,
   Puzzle,
   Search,
   Settings,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { NavTab } from '../types/cloudstream';
+import { formatDuration } from '../utils/format';
+import { ProxiedImage } from './ProxiedImage';
 
 interface NavItem {
   id: NavTab;
@@ -15,17 +19,27 @@ interface NavItem {
   icon: typeof Home;
 }
 
-const NAV_ITEMS: NavItem[] = [
+const PRIMARY_NAV: NavItem[] = [
   { id: 'home', label: 'Home', icon: Home },
+  { id: 'library', label: 'Favorites', icon: Heart },
   { id: 'search', label: 'Search', icon: Search },
-  { id: 'library', label: 'Library', icon: Bookmark },
   { id: 'extensions', label: 'Extensions', icon: Puzzle },
   { id: 'downloads', label: 'Downloads', icon: Download },
-  { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
 export function Sidebar() {
-  const { activeTab, setActiveTab, closeMediaDetails, selectedMedia } = useApp();
+  const {
+    activeTab,
+    setActiveTab,
+    closeMediaDetails,
+    selectedMedia,
+    settings,
+    watchHistory,
+    openResumeModal,
+  } = useApp();
+
+  const compact = settings.compactSidebar;
+  const showContinue = settings.showContinueWatchingInSidebar && !compact;
 
   const handleNav = (id: NavTab) => {
     if (selectedMedia) closeMediaDetails();
@@ -33,31 +47,47 @@ export function Sidebar() {
   };
 
   return (
-    <aside className="flex w-[74px] shrink-0 flex-col items-center border-r border-white/[0.07] bg-[#0B0D14] py-4 select-none">
-      {/* Brand Mark */}
+    <aside
+      className={`flex shrink-0 flex-col border-r border-white/[0.05] bg-[var(--bg-sidebar)] select-none transition-all duration-200 ${
+        compact ? 'w-[76px] items-center px-2 py-5' : 'w-[244px] px-5 py-6'
+      }`}
+    >
+      {/* Brand Header: Warm amber twin-reel emblem + CloudStream wordmark */}
       <button
         type="button"
         onClick={() => handleNav('home')}
         title="CloudStream Desktop"
-        className="mb-6 flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-blue-600 text-white shadow-lg shadow-blue-600/25 transition-transform hover:scale-105"
+        className={`group mb-7 flex items-center gap-3 text-left focus:outline-none ${
+          compact ? 'justify-center' : 'px-1'
+        }`}
       >
-        <svg
-          viewBox="0 0 24 24"
-          className="h-5 w-5"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="M5 15.5A4.5 4.5 0 0 1 8.5 7.2a5.5 5.5 0 0 1 10.2 1.8A3.8 3.8 0 0 1 18.5 16H6.5" />
-          <polygon points="10 10.5 15 13 10 15.5" fill="currentColor" stroke="none" />
-        </svg>
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--accent-brand)] transition-transform group-hover:scale-105">
+          {/* Twin-reel filmstrip / play emblem matching Serivia reference */}
+          <svg
+            viewBox="0 0 28 24"
+            className="h-7 w-7"
+            fill="currentColor"
+          >
+            <rect x="2" y="2" width="11" height="20" rx="3.2" />
+            <circle cx="5.2" cy="6.2" r="1.1" fill="#14171C" />
+            <circle cx="5.2" cy="12" r="1.1" fill="#14171C" />
+            <circle cx="5.2" cy="17.8" r="1.1" fill="#14171C" />
+            <circle cx="9.8" cy="6.2" r="1.1" fill="#14171C" />
+            <circle cx="9.8" cy="17.8" r="1.1" fill="#14171C" />
+            <rect x="15" y="4.5" width="11" height="15" rx="3" opacity="0.92" />
+            <polygon points="18.8,9.2 23.2,12 18.8,14.8" fill="#14171C" />
+          </svg>
+        </div>
+        {!compact && (
+          <span className="text-[18px] font-bold tracking-tight text-white">
+            CloudStream
+          </span>
+        )}
       </button>
 
-      {/* Navigation Items */}
-      <nav className="flex flex-1 flex-col items-center gap-2 w-full px-2">
-        {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+      {/* Primary Navigation */}
+      <nav className="flex flex-col gap-1">
+        {PRIMARY_NAV.map(({ id, label, icon: Icon }) => {
           const isActive = activeTab === id && !selectedMedia;
           return (
             <button
@@ -65,23 +95,130 @@ export function Sidebar() {
               type="button"
               onClick={() => handleNav(id)}
               title={label}
-              className={`group relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2.5 transition-all ${
+              className={`group flex items-center rounded-xl transition-all ${
+                compact
+                  ? 'justify-center p-3'
+                  : 'gap-3.5 px-3 py-2.5 text-[14px]'
+              } ${
                 isActive
-                  ? 'bg-blue-500/15 text-blue-400'
-                  : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-100'
+                  ? 'bg-white/[0.08] font-semibold text-white'
+                  : 'font-medium text-[var(--text-secondary)] hover:bg-white/[0.04] hover:text-white'
               }`}
             >
-              {isActive && (
-                <span className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full bg-blue-400" />
-              )}
-              <Icon className="h-[19px] w-[19px]" />
-              <span className="text-[10px] font-medium tracking-tight">
-                {label}
-              </span>
+              <Icon
+                className={`h-[18px] w-[18px] shrink-0 transition-colors ${
+                  isActive
+                    ? 'text-white'
+                    : 'text-[var(--text-secondary)] group-hover:text-white'
+                }`}
+              />
+              {!compact && <span className="truncate">{label}</span>}
             </button>
           );
         })}
+
+        <div className="my-3 border-t border-white/[0.06]" />
+
+        <button
+          type="button"
+          onClick={() => handleNav('settings')}
+          title="Settings"
+          className={`group flex items-center rounded-xl transition-all ${
+            compact
+              ? 'justify-center p-3'
+              : 'gap-3.5 px-3 py-2.5 text-[14px]'
+          } ${
+            activeTab === 'settings' && !selectedMedia
+              ? 'bg-white/[0.08] font-semibold text-white'
+              : 'font-medium text-[var(--text-secondary)] hover:bg-white/[0.04] hover:text-white'
+          }`}
+        >
+          <Settings
+            className={`h-[18px] w-[18px] shrink-0 ${
+              activeTab === 'settings' && !selectedMedia
+                ? 'text-white'
+                : 'text-[var(--text-secondary)] group-hover:text-white'
+            }`}
+          />
+          {!compact && <span className="truncate">Settings</span>}
+        </button>
       </nav>
+
+      {/* Continue Watching Sidebar Stack */}
+      {showContinue && (
+        <div className="mt-6 flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="mb-3 flex items-center gap-2 px-1 text-[13px] font-medium text-[var(--text-secondary)]">
+            <Clapperboard className="h-4 w-4 text-[var(--text-secondary)]" />
+            <span>Continue Watching</span>
+          </div>
+
+          {watchHistory.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-white/[0.07] bg-white/[0.02] px-3.5 py-5 text-center text-[11px] text-[var(--text-muted)]">
+              Recent playback progress will appear here.
+            </div>
+          ) : (
+            <div className="no-scrollbar flex-1 space-y-3 overflow-y-auto pr-0.5 pb-1">
+              {watchHistory.slice(0, 4).map((wp) => {
+                const pct =
+                  wp.durationSecs > 0
+                    ? Math.min(
+                        100,
+                        Math.max(1, Math.round((wp.positionSecs / wp.durationSecs) * 100)),
+                      )
+                    : 0;
+                const episodeTag =
+                  wp.season != null && wp.episode != null
+                    ? `S${wp.season}.E${wp.episode}`
+                    : wp.durationSecs > 0
+                    ? formatDuration(Math.max(0, wp.durationSecs - wp.positionSecs))
+                    : formatDuration(wp.positionSecs);
+
+                return (
+                  <button
+                    key={wp.id}
+                    type="button"
+                    onClick={() => openResumeModal(wp)}
+                    title={`Resume ${wp.title}${wp.episodeName ? ` · ${wp.episodeName}` : ''}`}
+                    className="group relative block aspect-video w-full overflow-hidden rounded-2xl bg-[var(--bg-control)] text-left shadow-md ring-1 ring-white/[0.07] transition-transform duration-200 hover:scale-[1.015] hover:ring-white/25"
+                  >
+                    <ProxiedImage
+                      src={wp.posterUrl}
+                      alt={wp.title}
+                      className="h-full w-full object-cover opacity-85 transition-transform duration-300 group-hover:scale-105"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-black/55" />
+
+                    {/* Top-left title */}
+                    <div className="absolute inset-x-2.5 top-2">
+                      <p className="truncate text-[11px] font-semibold text-white drop-shadow">
+                        {wp.title}
+                      </p>
+                    </div>
+
+                    {/* Bottom-left frosted Play button + Bottom-right pills */}
+                    <div className="absolute inset-x-2.5 bottom-2 flex items-center justify-between gap-2">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/25 text-white backdrop-blur-md transition-colors group-hover:bg-white/40">
+                        <Play className="h-3 w-3 fill-current pl-0.5" />
+                      </span>
+
+                      <div className="flex items-center gap-1 text-[10px] font-medium text-white/95">
+                        <span className="rounded-full bg-black/45 px-2 py-0.5 backdrop-blur-md">
+                          {episodeTag}
+                        </span>
+                        {pct > 0 && (
+                          <span className="rounded-full bg-black/45 px-2 py-0.5 backdrop-blur-md">
+                            {pct}%
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </aside>
   );
 }

@@ -7,13 +7,17 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Authenticator
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Credentials
+import okhttp3.Dns
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -24,6 +28,14 @@ import okhttp3.Response
 import okhttp3.ResponseBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
@@ -58,6 +70,144 @@ class JacksonParser(
 
     override fun writeValueAsString(obj: Any): String {
         return mapper.writeValueAsString(obj)
+    }
+}
+
+enum class DnsProvider(val id: String, val dohUrl: String?) {
+    SYSTEM("system", null),
+    CLOUDFLARE("cloudflare", "https://cloudflare-dns.com/dns-query"),
+    GOOGLE("google", "https://dns.google/dns-query"),
+    ADGUARD("adguard", "https://dns.adguard-dns.com/dns-query"),
+    QUAD9("quad9", "https://dns.quad9.net/dns-query");
+
+    fun toOkHttpDns(): Dns {
+        val endpoint = dohUrl ?: return Dns.SYSTEM
+        return DohDns(endpoint)
+    }
+
+    companion object {
+        @JvmStatic
+        fun fromString(value: String?): DnsProvider {
+            val norm = value?.trim()?.lowercase() ?: return SYSTEM
+            return entries.firstOrNull { it.id == norm } ?: SYSTEM
+        }
+    }
+}
+
+private class DohDns(private val dohUrl: String) : Dns {
+    private val bootstrapClient = OkHttpClient.Builder()
+        .dns(Dns.SYSTEM)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .build()
+
+    private val dnsMessageMediaType = "application/dns-message".toMediaType()
+    private val cache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val cached = cache[hostname]
+        val now = System.currentTimeMillis()
+        if (cached != null && now < cached.first && cached.second.isNotEmpty()) {
+            return cached.second
+        }
+
+        val resolved = try {
+            val a = queryRecord(hostname, 1) // A
+            val aaaa = if (a.isEmpty()) queryRecord(hostname, 28) else emptyList() // AAAA
+            (a + aaaa).distinct()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+        if (resolved.isNotEmpty()) {
+            cache[hostname] = (now + 60_000L) to resolved
+            return resolved
+        }
+        return Dns.SYSTEM.lookup(hostname)
+    }
+
+    private fun queryRecord(hostname: String, qtype: Int): List<InetAddress> {
+        val packet = buildDnsQuery(hostname, qtype)
+        val req = Request.Builder()
+            .url(dohUrl)
+            .header("Accept", "application/dns-message")
+            .post(packet.toRequestBody(dnsMessageMediaType))
+            .build()
+        bootstrapClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val bytes = resp.body?.bytes() ?: return emptyList()
+            return parseDnsResponse(bytes)
+        }
+    }
+
+    private fun buildDnsQuery(hostname: String, qtype: Int): ByteArray {
+        val baos = ByteArrayOutputStream()
+        val dos = DataOutputStream(baos)
+        dos.writeShort(0x1234) // ID
+        dos.writeShort(0x0100) // Standard query, recursion desired
+        dos.writeShort(1) // QDCOUNT
+        dos.writeShort(0) // ANCOUNT
+        dos.writeShort(0) // NSCOUNT
+        dos.writeShort(0) // ARCOUNT
+        for (label in hostname.trimEnd('.').split('.')) {
+            val lb = label.toByteArray(StandardCharsets.UTF_8)
+            dos.writeByte(lb.size)
+            dos.write(lb)
+        }
+        dos.writeByte(0)
+        dos.writeShort(qtype)
+        dos.writeShort(1) // IN
+        dos.flush()
+        return baos.toByteArray()
+    }
+
+    private fun parseDnsResponse(bytes: ByteArray): List<InetAddress> {
+        if (bytes.size < 12) return emptyList()
+        val buf = ByteBuffer.wrap(bytes)
+        buf.getShort() // ID
+        buf.getShort() // flags
+        val qdCount = buf.getShort().toInt() and 0xFFFF
+        val anCount = buf.getShort().toInt() and 0xFFFF
+        buf.getShort() // NSCOUNT
+        buf.getShort() // ARCOUNT
+
+        repeat(qdCount) {
+            skipDnsName(buf)
+            if (buf.remaining() < 4) return emptyList()
+            buf.getShort()
+            buf.getShort()
+        }
+
+        val out = mutableListOf<InetAddress>()
+        repeat(anCount) {
+            if (!buf.hasRemaining()) return out
+            skipDnsName(buf)
+            if (buf.remaining() < 10) return out
+            val type = buf.getShort().toInt() and 0xFFFF
+            buf.getShort() // class
+            buf.getInt() // ttl
+            val rdLength = buf.getShort().toInt() and 0xFFFF
+            if (buf.remaining() < rdLength) return out
+            val rdata = ByteArray(rdLength)
+            buf.get(rdata)
+            if ((type == 1 && rdLength == 4) || (type == 28 && rdLength == 16)) {
+                out.add(InetAddress.getByAddress(rdata))
+            }
+        }
+        return out
+    }
+
+    private fun skipDnsName(buf: ByteBuffer) {
+        while (buf.hasRemaining()) {
+            val len = buf.get().toInt() and 0xFF
+            if (len == 0) break
+            if ((len and 0xC0) == 0xC0) {
+                if (buf.hasRemaining()) buf.get()
+                break
+            }
+            val skip = minOf(len, buf.remaining())
+            buf.position(buf.position() + skip)
+        }
     }
 }
 
@@ -162,7 +312,7 @@ val defaultJacksonParser: ResponseParser = JacksonParser()
 const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-private fun createUnsafeSslClient(base: OkHttpClient): OkHttpClient {
+fun createUnsafeSslClient(base: OkHttpClient): OkHttpClient {
     return try {
         val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
@@ -180,15 +330,57 @@ private fun createUnsafeSslClient(base: OkHttpClient): OkHttpClient {
     }
 }
 
-open class Requests @JvmOverloads constructor(
-    var baseClient: OkHttpClient = OkHttpClient.Builder()
+fun buildConfiguredOkHttpClient(
+    dnsProvider: DnsProvider = DnsProvider.SYSTEM,
+    proxyUrl: String? = null,
+    allowInsecureSsl: Boolean = false
+): OkHttpClient {
+    val builder = OkHttpClient.Builder()
         .cookieJar(InMemoryCookieJar())
         .followRedirects(true)
         .followSslRedirects(true)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .build(),
+        .dns(dnsProvider.toOkHttpDns())
+
+    val trimmedProxy = proxyUrl?.trim()
+    if (!trimmedProxy.isNullOrEmpty()) {
+        try {
+            val normalized = if ("://" in trimmedProxy) trimmedProxy else "http://$trimmedProxy"
+            val uri = URI(normalized)
+            val host = uri.host
+            val port = if (uri.port > 0) uri.port else if (uri.scheme?.startsWith("socks") == true) 1080 else 8080
+            if (!host.isNullOrBlank()) {
+                val proxyType = if (uri.scheme?.startsWith("socks", ignoreCase = true) == true) {
+                    Proxy.Type.SOCKS
+                } else {
+                    Proxy.Type.HTTP
+                }
+                builder.proxy(Proxy(proxyType, InetSocketAddress(host, port)))
+                val userInfo = uri.userInfo
+                if (!userInfo.isNullOrBlank() && ':' in userInfo) {
+                    val user = userInfo.substringBefore(':')
+                    val pass = userInfo.substringAfter(':')
+                    val cred = Credentials.basic(user, pass)
+                    builder.proxyAuthenticator(Authenticator { _, response ->
+                        response.request.newBuilder()
+                            .header("Proxy-Authorization", cred)
+                            .build()
+                    })
+                }
+            }
+        } catch (t: Throwable) {
+            System.err.println("[NiceHttp] Invalid proxy URL '$trimmedProxy': ${t.message}")
+        }
+    }
+
+    val client = builder.build()
+    return if (allowInsecureSsl) createUnsafeSslClient(client) else client
+}
+
+open class Requests @JvmOverloads constructor(
+    var baseClient: OkHttpClient = buildConfiguredOkHttpClient(),
     var defaultHeaders: Map<String, String> = mapOf("User-Agent" to DEFAULT_USER_AGENT),
     var defaultCacheTime: Int = 0,
     var defaultCacheTimeUnit: TimeUnit = TimeUnit.MINUTES,
@@ -209,7 +401,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit: TimeUnit = defaultCacheTimeUnit,
         timeout: Long = defaultTimeOut,
         interceptor: Interceptor? = null,
-        verify: Boolean = true
+        verify: Boolean = true,
+        responseParser: ResponseParser? = null
     ): NiceResponse = custom(
         method = "GET",
         url = url,
@@ -222,7 +415,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit = cacheUnit,
         timeout = timeout,
         interceptor = interceptor,
-        verify = verify
+        verify = verify,
+        responseParser = responseParser
     )
 
     @JvmOverloads
@@ -241,7 +435,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit: TimeUnit = defaultCacheTimeUnit,
         timeout: Long = defaultTimeOut,
         interceptor: Interceptor? = null,
-        verify: Boolean = true
+        verify: Boolean = true,
+        responseParser: ResponseParser? = null
     ): NiceResponse = custom(
         method = "POST",
         url = url,
@@ -258,7 +453,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit = cacheUnit,
         timeout = timeout,
         interceptor = interceptor,
-        verify = verify
+        verify = verify,
+        responseParser = responseParser
     )
 
     @JvmOverloads
@@ -277,7 +473,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit: TimeUnit = defaultCacheTimeUnit,
         timeout: Long = defaultTimeOut,
         interceptor: Interceptor? = null,
-        verify: Boolean = true
+        verify: Boolean = true,
+        responseParser: ResponseParser? = null
     ): NiceResponse = custom(
         method = "PUT",
         url = url,
@@ -294,7 +491,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit = cacheUnit,
         timeout = timeout,
         interceptor = interceptor,
-        verify = verify
+        verify = verify,
+        responseParser = responseParser
     )
 
     @JvmOverloads
@@ -312,7 +510,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit: TimeUnit = defaultCacheTimeUnit,
         timeout: Long = defaultTimeOut,
         interceptor: Interceptor? = null,
-        verify: Boolean = true
+        verify: Boolean = true,
+        responseParser: ResponseParser? = null
     ): NiceResponse = custom(
         method = "DELETE",
         url = url,
@@ -328,7 +527,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit = cacheUnit,
         timeout = timeout,
         interceptor = interceptor,
-        verify = verify
+        verify = verify,
+        responseParser = responseParser
     )
 
     @JvmOverloads
@@ -343,7 +543,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit: TimeUnit = defaultCacheTimeUnit,
         timeout: Long = defaultTimeOut,
         interceptor: Interceptor? = null,
-        verify: Boolean = true
+        verify: Boolean = true,
+        responseParser: ResponseParser? = null
     ): NiceResponse = custom(
         method = "HEAD",
         url = url,
@@ -356,7 +557,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit = cacheUnit,
         timeout = timeout,
         interceptor = interceptor,
-        verify = verify
+        verify = verify,
+        responseParser = responseParser
     )
 
     @JvmOverloads
@@ -374,7 +576,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit: TimeUnit = defaultCacheTimeUnit,
         timeout: Long = defaultTimeOut,
         interceptor: Interceptor? = null,
-        verify: Boolean = true
+        verify: Boolean = true,
+        responseParser: ResponseParser? = null
     ): NiceResponse = custom(
         method = "PATCH",
         url = url,
@@ -390,7 +593,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit = cacheUnit,
         timeout = timeout,
         interceptor = interceptor,
-        verify = verify
+        verify = verify,
+        responseParser = responseParser
     )
 
     @JvmOverloads
@@ -410,7 +614,8 @@ open class Requests @JvmOverloads constructor(
         cacheUnit: TimeUnit = defaultCacheTimeUnit,
         timeout: Long = defaultTimeOut,
         interceptor: Interceptor? = null,
-        verify: Boolean = true
+        verify: Boolean = true,
+        responseParser: ResponseParser? = null
     ): NiceResponse = withContext(Dispatchers.IO) {
         val parsedUrl = url.toHttpUrlOrNull()
             ?: throw IllegalArgumentException("Invalid URL: $url")
@@ -424,6 +629,8 @@ open class Requests @JvmOverloads constructor(
                 }
             }.build()
         }
+
+        val activeParser = responseParser ?: this@Requests.responseParser ?: defaultJacksonParser
 
         val body: RequestBody? = when {
             requestBody != null -> requestBody
@@ -441,7 +648,7 @@ open class Requests @JvmOverloads constructor(
             json != null -> {
                 val jsonStr = when (json) {
                     is String -> json
-                    else -> (responseParser ?: defaultJacksonParser).writeValueAsString(json)
+                    else -> activeParser.writeValueAsString(json)
                 }
                 jsonStr.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
             }
@@ -485,8 +692,7 @@ open class Requests @JvmOverloads constructor(
             .build()
 
         val response = client.newCall(reqBuilder.build()).execute()
-        // Materialize response text/bytes before closing or letting caller read
-        NiceResponse(response, responseParser).also {
+        NiceResponse(response, activeParser).also {
             it.bodyAsBytes()
         }
     }

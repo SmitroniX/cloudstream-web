@@ -1,6 +1,9 @@
+@file:JvmName("ExtractorApiKt")
+
 package com.lagradost.cloudstream3.utils
 
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.SubtitleFile
 import java.net.URI
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -40,18 +43,86 @@ enum class Qualities(val value: Int) {
     }
 }
 
-open class ExtractorLink @JvmOverloads constructor(
-    open val source: String,
-    open val name: String,
-    open val url: String,
-    open val referer: String = "",
-    open val quality: Int = Qualities.Unknown.value,
-    open val type: ExtractorLinkType = ExtractorLinkType.VIDEO,
-    open val headers: Map<String, String> = mapOf(),
-    open val extractorData: String? = null,
-    open val isM3u8: Boolean = (type == ExtractorLinkType.M3U8),
-    open val isDash: Boolean = (type == ExtractorLinkType.DASH)
+val INFER_TYPE: ExtractorLinkType? = null
+
+fun inferTypeFromUrl(url: String): ExtractorLinkType {
+    val clean = url.trim().lowercase()
+    if (clean.startsWith("magnet:")) return ExtractorLinkType.MAGNET
+    val path = try {
+        URI(clean).path ?: clean
+    } catch (_: Throwable) {
+        clean.substringBefore('?').substringBefore('#')
+    }
+    return when {
+        path.endsWith(".m3u8") || ".m3u8" in clean -> ExtractorLinkType.M3U8
+        path.endsWith(".mpd") || ".mpd" in clean -> ExtractorLinkType.DASH
+        path.endsWith(".torrent") -> ExtractorLinkType.TORRENT
+        else -> ExtractorLinkType.VIDEO
+    }
+}
+
+fun httpsify(url: String): String {
+    return if (url.startsWith("http://", ignoreCase = true)) {
+        "https://" + url.substring(7)
+    } else {
+        url
+    }
+}
+
+fun getAndUnpack(string: String): String {
+    return JsUnpacker(string).unpack() ?: string
+}
+
+open class ExtractorLink(
+    open var source: String,
+    open var name: String,
+    open var url: String,
+    open var referer: String = "",
+    open var quality: Int = Qualities.Unknown.value,
+    open var headers: Map<String, String> = mapOf(),
+    open var extractorData: String? = null,
+    open var type: ExtractorLinkType = inferTypeFromUrl(url),
+    open var videoUrlData: List<Any?> = emptyList()
 ) {
+    open var isM3u8: Boolean
+        get() = type == ExtractorLinkType.M3U8
+        set(value) {
+            if (value) type = ExtractorLinkType.M3U8
+        }
+
+    open var isDash: Boolean
+        get() = type == ExtractorLinkType.DASH
+        set(value) {
+            if (value) type = ExtractorLinkType.DASH
+        }
+
+    constructor(
+        source: String,
+        name: String,
+        url: String,
+        referer: String,
+        quality: Int,
+        type: ExtractorLinkType,
+        headers: Map<String, String> = mapOf(),
+        extractorData: String? = null,
+        isM3u8: Boolean = (type == ExtractorLinkType.M3U8),
+        isDash: Boolean = (type == ExtractorLinkType.DASH)
+    ) : this(
+        source = source,
+        name = name,
+        url = url,
+        referer = referer,
+        quality = quality,
+        headers = headers,
+        extractorData = extractorData,
+        type = when {
+            isM3u8 -> ExtractorLinkType.M3U8
+            isDash -> ExtractorLinkType.DASH
+            else -> type
+        }
+    )
+
+    @JvmOverloads
     constructor(
         source: String,
         name: String,
@@ -67,54 +138,47 @@ open class ExtractorLink @JvmOverloads constructor(
         url = url,
         referer = referer,
         quality = quality,
-        type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
         headers = headers,
         extractorData = extractorData,
-        isM3u8 = isM3u8,
-        isDash = false
+        type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
     )
-}
 
-class ExtractorLinkBuilder(
-    var source: String,
-    var name: String,
-    var url: String,
-    var type: ExtractorLinkType = ExtractorLinkType.VIDEO
-) {
-    var referer: String = ""
-    var quality: Int = Qualities.Unknown.value
-    var headers: Map<String, String> = emptyMap()
-    var extractorData: String? = null
-
-    fun build(): ExtractorLink = ExtractorLink(
+    constructor(
+        source: String,
+        name: String,
+        url: String,
+        referer: String,
+        quality: Int,
+        type: ExtractorLinkType
+    ) : this(
         source = source,
         name = name,
         url = url,
         referer = referer,
         quality = quality,
-        type = type,
-        headers = headers,
-        extractorData = extractorData
+        headers = emptyMap(),
+        extractorData = null,
+        type = type
     )
 }
 
-suspend inline fun newExtractorLink(
+suspend fun newExtractorLink(
     source: String,
     name: String,
     url: String,
-    type: ExtractorLinkType = ExtractorLinkType.VIDEO,
-    initializer: ExtractorLinkBuilder.() -> Unit = {}
+    type: ExtractorLinkType? = INFER_TYPE,
+    initializer: suspend ExtractorLink.() -> Unit = {}
 ): ExtractorLink {
-    val builder = ExtractorLinkBuilder(source, name, url, type)
-    builder.initializer()
-    return builder.build()
+    val resolvedType = type ?: inferTypeFromUrl(url)
+    val link = ExtractorLink(
+        source = source,
+        name = name,
+        url = url,
+        type = resolvedType
+    )
+    link.initializer()
+    return link
 }
-
-data class SubtitleFile @JvmOverloads constructor(
-    val lang: String,
-    val url: String,
-    val headers: Map<String, String>? = null
-)
 
 abstract class ExtractorApi {
     open val name: String = ""
@@ -223,3 +287,17 @@ suspend fun loadExtractor(
     subtitleCallback: (SubtitleFile) -> Unit,
     callback: (ExtractorLink) -> Unit
 ): Boolean = loadExtractor(url, null, subtitleCallback, callback)
+
+suspend fun loadExtractor(
+    url: String,
+    callback: (ExtractorLink) -> Unit
+): Boolean = loadExtractor(url, null, {}, callback)
+
+suspend fun loadExtractor(
+    url: String,
+    referer: String? = null
+): List<ExtractorLink> {
+    val links = mutableListOf<ExtractorLink>()
+    loadExtractor(url, referer, {}, { links.add(it) })
+    return links
+}

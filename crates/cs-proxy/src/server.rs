@@ -16,7 +16,7 @@ use dashmap::DashMap;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tokio::sync::oneshot;
 use url::Url;
 use uuid::Uuid;
@@ -36,10 +36,19 @@ struct SubtitleSession {
 
 #[derive(Clone)]
 struct ProxyState {
-    client: reqwest::Client,
+    client: Arc<RwLock<reqwest::Client>>,
     base_url: String,
     streams: Arc<DashMap<String, StreamSession>>,
     subtitles: Arc<DashMap<String, SubtitleSession>>,
+}
+
+impl ProxyState {
+    fn http_client(&self) -> reqwest::Client {
+        self.client
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
 }
 
 pub struct ProxyServer {
@@ -61,19 +70,29 @@ struct ImageQuery {
 impl ProxyServer {
     /// Start the local HTTP streaming/HLS/subtitle/image proxy strictly on `127.0.0.1:0`.
     pub async fn start() -> Result<Self> {
+        Self::start_with_config(None, None, false).await
+    }
+
+    /// Start the local HTTP proxy with optional custom User-Agent, HTTP proxy URL, and TLS relaxation.
+    pub async fn start_with_config(
+        custom_user_agent: Option<String>,
+        http_proxy_url: Option<String>,
+        allow_insecure_ssl: bool,
+    ) -> Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .context("Failed to bind cs-proxy to 127.0.0.1:0")?;
         let addr: SocketAddr = listener.local_addr()?;
         let base_url = format!("http://127.0.0.1:{}", addr.port());
 
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::limited(10))
-            .build()
-            .context("Failed to build reqwest client for cs-proxy")?;
+        let client = build_proxy_client(
+            custom_user_agent.as_deref(),
+            http_proxy_url.as_deref(),
+            allow_insecure_ssl,
+        )?;
 
         let state = ProxyState {
-            client,
+            client: Arc::new(RwLock::new(client)),
             base_url,
             streams: Arc::new(DashMap::new()),
             subtitles: Arc::new(DashMap::new()),
@@ -103,6 +122,27 @@ impl ProxyServer {
             state,
             shutdown_tx: Some(shutdown_tx),
         })
+    }
+
+    /// Hot-update the upstream HTTP client configuration (User-Agent, HTTP proxy, insecure SSL).
+    pub fn configure_network(
+        &self,
+        custom_user_agent: Option<String>,
+        http_proxy_url: Option<String>,
+        allow_insecure_ssl: bool,
+    ) -> Result<()> {
+        let new_client = build_proxy_client(
+            custom_user_agent.as_deref(),
+            http_proxy_url.as_deref(),
+            allow_insecure_ssl,
+        )?;
+        let mut guard = self
+            .state
+            .client
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = new_client;
+        Ok(())
     }
 
     pub fn base_url(&self) -> String {
@@ -206,7 +246,8 @@ async fn handle_playlist(
     };
 
     let req_headers = build_upstream_headers(&session.headers, session.referer.as_deref(), None);
-    let upstream = match state.client.get(&target_url).headers(req_headers).send().await {
+    let client = state.http_client();
+    let upstream = match client.get(&target_url).headers(req_headers).send().await {
         Ok(r) => r,
         Err(e) => return error_response(StatusCode::BAD_GATEWAY, &format!("Upstream error: {e}")),
     };
@@ -259,7 +300,8 @@ async fn handle_segment(
         return error_response(StatusCode::BAD_REQUEST, "Missing or invalid 'u' query param");
     };
 
-    proxy_byte_stream(&state.client, &target_url, &session, &incoming_headers, method).await
+    let client = state.http_client();
+    proxy_byte_stream(&client, &target_url, &session, &incoming_headers, method).await
 }
 
 async fn handle_direct(
@@ -276,8 +318,9 @@ async fn handle_direct(
         return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
     };
 
+    let client = state.http_client();
     proxy_byte_stream(
-        &state.client,
+        &client,
         &session.url,
         &session,
         &incoming_headers,
@@ -346,7 +389,8 @@ async fn handle_subtitle(
     };
 
     let req_headers = build_upstream_headers(&sub.headers, None, None);
-    let upstream = match state.client.get(&sub.url).headers(req_headers).send().await {
+    let client = state.http_client();
+    let upstream = match client.get(&sub.url).headers(req_headers).send().await {
         Ok(r) => r,
         Err(e) => return error_response(StatusCode::BAD_GATEWAY, &format!("Upstream error: {e}")),
     };
@@ -387,8 +431,8 @@ async fn handle_image(
     let referer = query.r.as_deref().and_then(decode_target_url);
 
     let req_headers = build_upstream_headers(&HashMap::new(), referer.as_deref(), None);
-    let upstream = match state
-        .client
+    let client = state.http_client();
+    let upstream = match client
         .get(&target_url)
         .headers(req_headers)
         .send()
@@ -480,4 +524,36 @@ fn is_hls_url(url: &str) -> bool {
     } else {
         url.to_ascii_lowercase().contains(".m3u8")
     }
+}
+
+fn build_proxy_client(
+    custom_user_agent: Option<&str>,
+    http_proxy_url: Option<&str>,
+    allow_insecure_ssl: bool,
+) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(10));
+
+    if let Some(ua) = custom_user_agent {
+        let trimmed = ua.trim();
+        if !trimmed.is_empty() {
+            builder = builder.user_agent(trimmed);
+        }
+    }
+
+    if let Some(proxy_url) = http_proxy_url {
+        let trimmed = proxy_url.trim();
+        if !trimmed.is_empty() {
+            let proxy = reqwest::Proxy::all(trimmed)
+                .with_context(|| format!("Invalid HTTP proxy URL: {trimmed}"))?;
+            builder = builder.proxy(proxy);
+        }
+    }
+
+    if allow_insecure_ssl {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+
+    builder
+        .build()
+        .context("Failed to build reqwest client for cs-proxy")
 }

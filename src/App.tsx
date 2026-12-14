@@ -1,5 +1,6 @@
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
+import { StreamExtractorModal } from './components/StreamExtractorModal';
 import { TopBar } from './components/TopBar';
 import { VideoPlayer } from './components/VideoPlayer';
 import { AppProvider, useApp } from './context/AppContext';
@@ -16,16 +17,16 @@ function ToastOverlay() {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed right-5 bottom-5 z-50 flex flex-col gap-2 max-w-sm">
+    <div className="pointer-events-none fixed right-5 bottom-5 z-50 flex max-w-sm flex-col gap-2">
       {toasts.map((t) => (
         <div
           key={t.id}
-          className={`pointer-events-auto flex items-center gap-2.5 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-2xl backdrop-blur-md ${
+          className={`pointer-events-auto flex items-center gap-2.5 rounded-2xl border px-4 py-2.5 text-xs font-medium shadow-2xl backdrop-blur-md ${
             t.tone === 'error'
-              ? 'border-red-500/30 bg-[#1B1014]/95 text-red-200'
+              ? 'border-red-500/30 bg-[#1B1216]/95 text-red-200'
               : t.tone === 'success'
-              ? 'border-emerald-500/30 bg-[#0E1A16]/95 text-emerald-200'
-              : 'border-white/10 bg-[#11141D]/95 text-slate-200'
+              ? 'border-emerald-500/30 bg-[#111A16]/95 text-emerald-200'
+              : 'border-white/10 bg-[var(--bg-control)]/95 text-white'
           }`}
         >
           {t.tone === 'error' ? (
@@ -33,7 +34,7 @@ function ToastOverlay() {
           ) : t.tone === 'success' ? (
             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
           ) : (
-            <Info className="h-4 w-4 shrink-0 text-blue-400" />
+            <Info className="h-4 w-4 shrink-0 text-[var(--accent-brand)]" />
           )}
           <span className="flex-1">{t.message}</span>
           <button
@@ -53,6 +54,8 @@ function AppShell() {
   const {
     activeTab,
     selectedMedia,
+    resumeTarget,
+    closeResumeModal,
     activePlayback,
     startPlayback,
     closePlayback,
@@ -86,14 +89,29 @@ function AppShell() {
   };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#090B10] text-slate-100">
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-stage)] text-[var(--text-primary)]">
       <Sidebar />
-      <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <TopBar />
-        <main className="flex-1 min-h-0 overflow-hidden bg-[#090B10]">
+        <main className="min-h-0 flex-1 overflow-hidden bg-[var(--bg-stage)]">
           {renderMainView()}
         </main>
       </div>
+
+      {resumeTarget && (
+        <StreamExtractorModal
+          apiName={resumeTarget.apiName}
+          mediaUrl={resumeTarget.mediaUrl}
+          title={resumeTarget.title}
+          posterUrl={resumeTarget.posterUrl}
+          episodeData={resumeTarget.episodeData}
+          episodeName={resumeTarget.episodeName}
+          season={resumeTarget.season}
+          episode={resumeTarget.episode}
+          startSecs={resumeTarget.startSecs}
+          onClose={closeResumeModal}
+        />
+      )}
 
       {activePlayback && (
         <VideoPlayer

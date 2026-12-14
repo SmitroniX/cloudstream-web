@@ -3,7 +3,6 @@ package dev.cloudstream.desktop.runtime
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
-import com.lagradost.cloudstream3.utils.SubtitleFile
 
 data class ProviderInfoDto(
     val name: String,
@@ -111,13 +110,14 @@ fun MainAPI.toProviderInfo(pluginId: String): ProviderInfoDto {
 }
 
 private fun normalizeRating(score: Score?, intRating: Int?): Double? {
-    if (score != null) return score.toDouble()
-    val r = intRating ?: return null
-    return when {
-        r > 100 -> r / 1000.0
-        r > 10 -> r / 10.0
-        else -> r.toDouble()
+    if (intRating != null) {
+        return when {
+            intRating > 100 -> intRating / 1000.0
+            intRating > 10 -> intRating / 10.0
+            else -> intRating.toDouble()
+        }
     }
+    return score?.toDouble()
 }
 
 fun SearchResponse.toSearchItem(fallbackApiName: String): SearchItemDto {

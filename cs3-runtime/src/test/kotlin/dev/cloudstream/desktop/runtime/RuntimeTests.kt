@@ -6,7 +6,10 @@ import android.text.Html
 import android.util.Base64
 import android.util.Log
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.lagradost.cloudstream3.amap
+import com.lagradost.cloudstream3.amapIndexed
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.cmap
 import com.lagradost.cloudstream3.utils.JsUnpacker
 import com.lagradost.cloudstream3.utils.M3u8Helper
 import com.sun.net.httpserver.HttpServer
@@ -52,7 +55,7 @@ class RuntimeTests {
             import com.lagradost.cloudstream3.utils.ExtractorLink;
             import com.lagradost.cloudstream3.utils.ExtractorLinkType;
             import com.lagradost.cloudstream3.utils.Qualities;
-            import com.lagradost.cloudstream3.utils.SubtitleFile;
+            import com.lagradost.cloudstream3.SubtitleFile;
             import kotlin.Unit;
             import kotlin.coroutines.Continuation;
             import kotlin.jvm.functions.Function1;
@@ -420,6 +423,209 @@ class RuntimeTests {
             assertEquals("$baseUrl/1080p/index.m3u8", links[1].url)
         } finally {
             server.stop(0)
+        }
+    }
+
+    @Test
+    fun testCloudStream4xCompatLayerAndAndroidUiStubs() = runBlocking {
+        // 1. MainActivityKt & NiceHttp ResponseParser
+        val mainActivityKt = Class.forName("com.lagradost.cloudstream3.MainActivityKt")
+        val getAppMethod = mainActivityKt.getMethod("getApp")
+        val getInsecureAppMethod = mainActivityKt.getMethod("getInsecureApp")
+        assertNotNull(getAppMethod.invoke(null))
+        assertNotNull(getInsecureAppMethod.invoke(null))
+        assertTrue(com.lagradost.cloudstream3.USER_AGENT.contains("Mozilla/5.0"))
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/json") { ex ->
+            val body = """{"title":"Inception","year":2010}""".toByteArray(StandardCharsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val resp = com.lagradost.cloudstream3.app.get("http://127.0.0.1:$port/json")
+            val parsed = resp.parsed<Map<String, Any>>()
+            assertEquals("Inception", parsed["title"])
+            assertEquals(2010, parsed["year"])
+            val badSafe = com.lagradost.nicehttp.JacksonParser().parseSafe("not-json", Map::class)
+            assertEquals(null, badSafe)
+        } finally {
+            server.stop(0)
+        }
+
+        // 2. ParCollectionsKt
+        val doubled = listOf(1, 2, 3).amap { it * 2 }
+        assertEquals(listOf(2, 4, 6), doubled)
+        val indexed = listOf("a", "b").amapIndexed { idx, v -> "$idx:$v" }
+        assertEquals(listOf("0:a", "1:b"), indexed)
+        val mapRes = mapOf("x" to 10, "y" to 20).amap { "${it.key}=${it.value}" }
+        assertEquals(listOf("x=10", "y=20"), mapRes)
+        val cRes = (listOf(5, 6) as Collection<Int>).cmap { it + 1 }
+        assertEquals(listOf(6, 7), cRes)
+        val asyncAll = com.lagradost.cloudstream3.runAllAsync({ "one" }, { "two" })
+        assertEquals(listOf("one", "two"), asyncAll)
+
+        // 3. ArchComponentExtKt
+        val okRes = com.lagradost.cloudstream3.mvvm.safeApiCall { 42 }
+        assertTrue(okRes is com.lagradost.cloudstream3.mvvm.Resource.Success)
+        assertEquals(42, (okRes as com.lagradost.cloudstream3.mvvm.Resource.Success).value)
+        val failRes = com.lagradost.cloudstream3.mvvm.safeApiCall<Int> { throw IllegalStateException("boom") }
+        assertTrue(failRes is com.lagradost.cloudstream3.mvvm.Resource.Failure)
+        assertEquals(null, com.lagradost.cloudstream3.mvvm.safe { throw RuntimeException("ignore") })
+        assertEquals(null, com.lagradost.cloudstream3.mvvm.safeAsync { throw RuntimeException("ignore") })
+        com.lagradost.cloudstream3.mvvm.debugPrint("Test") { "debug message" }
+
+        // 4. Score, CommonActivity, Log, SubtitleFile, ExtractorApiKt
+        val s5 = com.lagradost.cloudstream3.Score.from5(4.5)
+        val s10 = com.lagradost.cloudstream3.Score.from10("8.7")
+        val s100 = com.lagradost.cloudstream3.Score.from100(92)
+        assertNotNull(s5)
+        assertNotNull(s10)
+        assertNotNull(s100)
+        assertEquals(9.0f, s5.toFloat(), 0.01f)
+        assertEquals(8.7, s10.toDouble(), 0.01)
+        assertEquals(9.2, s100.toDouble(), 0.01)
+
+        com.lagradost.api.Log.d("CompatTest", "debug ok")
+        com.lagradost.cloudstream3.CommonActivity.showToast("Toast ok")
+        assertNotNull(com.lagradost.cloudstream3.CommonActivity.getActivity())
+
+        val sub1 = com.lagradost.cloudstream3.SubtitleFile("English", "https://example.com/en.srt")
+        val sub2 = com.lagradost.cloudstream3.SubtitleFile("English", "https://example.com/en.zip", true)
+        val sub3 = com.lagradost.cloudstream3.SubtitleFile("English", "https://example.com/en.vtt", mapOf("Referer" to "https://example.com"))
+        val sub4 = com.lagradost.cloudstream3.newSubtitleFile("Spanish", "https://example.com/es.srt") {
+            headers = mapOf("X-Sub" to "1")
+        }
+        assertEquals("English", sub1.lang)
+        assertEquals(true, sub2.isZip)
+        assertEquals("https://example.com", sub3.headers?.get("Referer"))
+        assertEquals("1", sub4.headers?.get("X-Sub"))
+
+        val extLink = com.lagradost.cloudstream3.utils.newExtractorLink(
+            source = "Test",
+            name = "Test 1080p",
+            url = "https://cdn.example.com/master.m3u8",
+            type = com.lagradost.cloudstream3.utils.INFER_TYPE
+        ) {
+            referer = "https://example.com"
+            quality = com.lagradost.cloudstream3.utils.Qualities.P1080.value
+        }
+        assertEquals(com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8, extLink.type)
+        assertEquals("https://cdn.example.com/master.m3u8", com.lagradost.cloudstream3.utils.httpsify("http://cdn.example.com/master.m3u8"))
+
+        // 5. SubtitleHelper, StringUtils, WebViewResolver
+        assertEquals("English", com.lagradost.cloudstream3.utils.SubtitleHelper.fromTwoLettersToLanguage("en"))
+        assertEquals("en", com.lagradost.cloudstream3.utils.SubtitleHelper.fromLanguageToTwoLetters("English"))
+        assertEquals("01:05", com.lagradost.cloudstream3.utils.StringUtils.readableTime(65))
+        val wv = com.lagradost.cloudstream3.network.WebViewResolver(Regex("\\.m3u8"))
+        assertNotNull(wv.interceptUrl)
+
+        // 6. Android UI Stubs
+        val act = android.app.Activity()
+        val dlg = android.app.Dialog(act)
+        assertNotNull(dlg.window)
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val layout = android.widget.LinearLayout(act)
+        layout.orientation = android.widget.LinearLayout.VERTICAL
+        val tv = android.widget.TextView(act)
+        tv.text = android.text.SpannableStringBuilder("Settings")
+        tv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
+        tv.ellipsize = android.text.TextUtils.TruncateAt.END
+        val btn = android.widget.Button(act)
+        btn.setAllCaps(false)
+        val pb = android.widget.ProgressBar(act, null, 0)
+        pb.max = 100
+        pb.progress = 50
+        val gd = android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(0xFF000000.toInt(), 0xFFFFFFFF.toInt())
+        )
+        gd.cornerRadius = 8f
+        val ld = android.graphics.drawable.LayerDrawable(arrayOf(gd, android.graphics.drawable.ClipDrawable(gd, 3, android.graphics.drawable.ClipDrawable.HORIZONTAL)))
+        pb.progressDrawable = ld
+        layout.addView(tv, android.widget.LinearLayout.LayoutParams(-1, -2))
+        layout.addView(btn)
+        layout.addView(pb)
+        assertEquals(3, layout.childCount)
+        assertTrue(act.resources.displayMetrics.density > 0f)
+    }
+
+    @Test
+    fun testRealRaghavCs3PluginGracefulSmoke() = runBlocking {
+        val pluginsJsonUrl = "https://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/plugins.json"
+        val pluginsText = try {
+            app.get(pluginsJsonUrl, timeout = 8L).text
+        } catch (t: Throwable) {
+            System.err.println("[RealPluginSmoke] Offline or unreachable ($pluginsJsonUrl): ${t.message} — skipping live plugin check")
+            return@runBlocking
+        }
+
+        val entries = mapper.readTree(pluginsText)
+        val target = entries.firstOrNull {
+            val name = it["name"]?.asText() ?: ""
+            name.equals("HiCine", ignoreCase = true) || name.equals("HDHub4u", ignoreCase = true)
+        } ?: return@runBlocking
+
+        val cs3Url = target["url"]?.asText() ?: return@runBlocking
+        val internalName = target["internalName"]?.asText() ?: "real_plugin"
+        val cs3Bytes = try {
+            app.get(cs3Url, timeout = 15L).bodyAsBytes()
+        } catch (t: Throwable) {
+            System.err.println("[RealPluginSmoke] Failed downloading $cs3Url: ${t.message} — skipping")
+            return@runBlocking
+        }
+
+        val tempRoot = Files.createTempDirectory("cs3-real-smoke")
+        val cs3Path = tempRoot.resolve("$internalName.cs3")
+        Files.write(cs3Path, cs3Bytes)
+
+        val loader = Cs3Loader(tempRoot.resolve("data"), tempRoot.resolve("cache"))
+        val dispatcher = RpcDispatcher(loader)
+        try {
+            val loadReq = mapper.writeValueAsString(
+                mapOf(
+                    "jsonrpc" to "2.0",
+                    "id" to 1,
+                    "method" to "loadPlugin",
+                    "params" to mapOf("id" to internalName, "path" to cs3Path.toString())
+                )
+            )
+            val loadResp = mapper.readTree(dispatcher.handleLine(loadReq))
+            assertTrue(loadResp.has("result"), "Expected loadPlugin result for $internalName, got: $loadResp")
+            val providers = loadResp["result"]["providers"]
+            assertTrue(providers.isArray && providers.size() > 0, "Expected at least 1 provider from $internalName")
+            val apiName = providers[0]["name"].asText()
+
+            val listResp = mapper.readTree(dispatcher.handleLine("""{"jsonrpc":"2.0","id":2,"method":"listProviders","params":{}}"""))
+            assertTrue(listResp["result"].size() >= 1)
+
+            // Exercise getMainPage and search (provider sites may block/rate-limit, but must not throw NoClassDefFoundError/NoSuchMethodError)
+            val mainResp = mapper.readTree(
+                dispatcher.handleLine("""{"jsonrpc":"2.0","id":3,"method":"getMainPage","params":{"apiName":"$apiName","page":1}}""")
+            )
+            if (mainResp.has("error")) {
+                val errMsg = mainResp["error"]["data"]?.asText() ?: mainResp["error"]["message"].asText()
+                assertFalse(errMsg.contains("NoClassDefFoundError"), "Classloading failure in getMainPage: $errMsg")
+                assertFalse(errMsg.contains("NoSuchMethodError"), "Method signature mismatch in getMainPage: $errMsg")
+            } else {
+                assertTrue(mainResp["result"].has("sections"))
+            }
+
+            val searchResp = mapper.readTree(
+                dispatcher.handleLine("""{"jsonrpc":"2.0","id":4,"method":"search","params":{"apiName":"$apiName","query":"inception","page":1}}""")
+            )
+            if (searchResp.has("error")) {
+                val errMsg = searchResp["error"]["data"]?.asText() ?: searchResp["error"]["message"].asText()
+                assertFalse(errMsg.contains("NoClassDefFoundError"), "Classloading failure in search: $errMsg")
+                assertFalse(errMsg.contains("NoSuchMethodError"), "Method signature mismatch in search: $errMsg")
+            } else {
+                assertTrue(searchResp["result"].isArray)
+            }
+        } finally {
+            loader.unloadAll()
         }
     }
 }
