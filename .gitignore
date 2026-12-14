@@ -1,0 +1,26 @@
+# Rust
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# Node / Vite
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Gradle / JVM
+.gradle/
+cs3-runtime/build/
+cs3-runtime/.gradle/
+*.class
+*.jar
+!cs3-runtime/gradle/wrapper/gradle-wrapper.jar
+
+# OS / IDE / Logs
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/
+*.swp
