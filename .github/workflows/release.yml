@@ -1,0 +1,216 @@
+name: Release CloudStream Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0). Defaults to the ref tag or v<version> from tauri.conf.json."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: windows-latest
+            platform: windows
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libxdo-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            patchelf \
+            zip
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+          cache-dependency-path: |
+            cs3-runtime/build.gradle.kts
+            cs3-runtime/settings.gradle.kts
+            cs3-runtime/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: Build and test cs3-runtime (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: cs3-runtime
+        run: |
+          chmod +x gradlew
+          ./gradlew test fatJar
+
+      - name: Build and test cs3-runtime (Windows)
+        if: matrix.os == 'windows-latest'
+        working-directory: cs3-runtime
+        shell: pwsh
+        run: .\gradlew.bat test fatJar
+
+      - name: Stage minimized JRE and create embedded-runtime.zip (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rm -rf target/runtime-stage src-tauri/resources/jre src-tauri/resources/cs3-runtime-all.jar src-tauri/embedded-runtime.zip
+          mkdir -p target/runtime-stage
+          "$JAVA_HOME/bin/jlink" \
+            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported \
+            --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
+            --output target/runtime-stage/jre
+          cp cs3-runtime/build/libs/cs3-runtime-all.jar target/runtime-stage/cs3-runtime-all.jar
+          (cd target/runtime-stage && zip -qr -9 ../../src-tauri/embedded-runtime.zip .)
+
+      - name: Stage minimized JRE and create embedded-runtime.zip (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          if (Test-Path target/runtime-stage) { Remove-Item -Recurse -Force target/runtime-stage }
+          if (Test-Path src-tauri/resources/jre) { Remove-Item -Recurse -Force src-tauri/resources/jre }
+          if (Test-Path src-tauri/resources/cs3-runtime-all.jar) { Remove-Item -Force src-tauri/resources/cs3-runtime-all.jar }
+          if (Test-Path src-tauri/embedded-runtime.zip) { Remove-Item -Force src-tauri/embedded-runtime.zip }
+          New-Item -ItemType Directory -Force -Path target/runtime-stage | Out-Null
+          & "$env:JAVA_HOME\bin\jlink.exe" `
+            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported `
+            --strip-debug --no-man-pages --no-header-files --compress=zip-6 `
+            --output target/runtime-stage/jre
+          Copy-Item -Force cs3-runtime/build/libs/cs3-runtime-all.jar target/runtime-stage/cs3-runtime-all.jar
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            (Resolve-Path target/runtime-stage).Path,
+            (Join-Path (Resolve-Path src-tauri).Path "embedded-runtime.zip"),
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $false
+          )
+
+      - name: Install frontend dependencies and build UI
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build Tauri application bundle
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tauriScript: npx --yes @tauri-apps/cli@2
+          args: --verbose --features custom-protocol,embed-runtime --ignore-version-mismatches
+
+      - name: Collect release assets (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rm -rf release-staging
+          mkdir -p release-staging
+          cp target/release/cloudstream-desktop release-staging/CloudStreamDesktop-linux-x86_64
+          chmod +x release-staging/CloudStreamDesktop-linux-x86_64
+          find target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' -exec cp -t release-staging {} +
+          find target/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' -exec cp -t release-staging {} +
+
+      - name: Collect release assets (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          if (Test-Path release-staging) { Remove-Item -Recurse -Force release-staging }
+          New-Item -ItemType Directory -Force -Path release-staging | Out-Null
+          Copy-Item -Force target/release/cloudstream-desktop.exe release-staging/CloudStreamDesktop-windows-x86_64.exe
+          Get-ChildItem -Path target/release/bundle/nsis -Filter '*-setup.exe' -File -ErrorAction SilentlyContinue |
+            Copy-Item -Destination release-staging
+          Get-ChildItem -Path target/release/bundle/msi -Filter '*.msi' -File -ErrorAction SilentlyContinue |
+            Copy-Item -Destination release-staging
+
+      - name: Upload platform release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.platform }}
+          path: release-staging/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            RELEASE_TAG="${{ inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            RELEASE_TAG="${{ github.ref_name }}"
+          else
+            VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+            RELEASE_TAG="v${VERSION}"
+          fi
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-assets-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          rm -f SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: CloudStream Desktop ${{ steps.tag.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release-assets/*

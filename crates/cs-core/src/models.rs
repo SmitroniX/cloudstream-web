@@ -430,6 +430,8 @@ pub struct AppSettings {
     pub preferred_languages: Vec<String>,
     #[serde(default)]
     pub confirm_on_exit: bool,
+    #[serde(default)]
+    pub last_active_provider: Option<String>,
 
     // Player
     #[serde(default = "default_player_mode")]
@@ -536,6 +538,7 @@ impl Default for AppSettings {
             preferred_language: default_preferred_language(),
             preferred_languages: default_preferred_languages(),
             confirm_on_exit: false,
+            last_active_provider: None,
 
             player_mode: default_player_mode(),
             custom_player_path: None,

@@ -121,10 +121,30 @@ interface NavHistoryEntry {
   media: SelectedMedia | null;
 }
 
+const ACTIVE_PROVIDER_STORAGE_KEY = 'cs_active_provider';
+
+function readStoredActiveProvider(): string {
+  try {
+    return localStorage.getItem(ACTIVE_PROVIDER_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredActiveProvider(name: string): void {
+  try {
+    localStorage.setItem(ACTIVE_PROVIDER_STORAGE_KEY, name);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const [activeTab, setActiveTabState] = useState<NavTab>('home');
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [activeProvider, setActiveProvider] = useState<string>('');
+  const [activeProvider, setActiveProviderState] = useState<string>(
+    readStoredActiveProvider,
+  );
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
   const [runtimeBootState, setRuntimeBootState] = useState<RuntimeBootState>({
     phase: 'starting',
@@ -150,6 +170,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   activeTabRef.current = activeTab;
   const selectedMediaRef = useRef<SelectedMedia | null>(null);
   selectedMediaRef.current = selectedMedia;
+  const preferredProviderRef = useRef<string>(readStoredActiveProvider());
+  const userPickedProviderRef = useRef(false);
+  const providersRef = useRef<ProviderInfo[]>([]);
+  providersRef.current = providers;
+  const settingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
+  settingsRef.current = settings;
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -166,11 +192,41 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [dismissToast],
   );
 
+  const setActiveProvider = useCallback((name: string) => {
+    userPickedProviderRef.current = true;
+    preferredProviderRef.current = name;
+    setActiveProviderState(name);
+    writeStoredActiveProvider(name);
+
+    const nextSettings: AppSettings = {
+      ...settingsRef.current,
+      lastActiveProvider: name || null,
+    };
+    settingsRef.current = nextSettings;
+    setSettings(nextSettings);
+
+    api
+      .saveSettings(nextSettings)
+      .then((saved) => {
+        if (preferredProviderRef.current === name) {
+          settingsRef.current = saved;
+          setSettings(saved);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const applyProviderList = useCallback((provs: ProviderInfo[]) => {
+    providersRef.current = provs;
     setProviders(provs);
-    setActiveProvider((current) => {
+    setActiveProviderState((current) => {
       if (current && provs.some((p) => p.name === current)) {
         return current;
+      }
+      const preferredName =
+        preferredProviderRef.current || readStoredActiveProvider();
+      if (preferredName && provs.some((p) => p.name === preferredName)) {
+        return preferredName;
       }
       const preferred = provs.find((p) => p.hasMainPage) ?? provs[0];
       return preferred ? preferred.name : '';
@@ -253,6 +309,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const updateSettings = useCallback(async (next: AppSettings) => {
     const saved = await api.saveSettings(next);
+    settingsRef.current = saved;
     setSettings(saved);
   }, []);
 
@@ -289,7 +346,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
     api
       .getSettings()
       .then((loaded) => {
-        setSettings(loaded);
+        if (userPickedProviderRef.current) {
+          const picked = preferredProviderRef.current;
+          const merged: AppSettings = {
+            ...loaded,
+            lastActiveProvider: picked || loaded.lastActiveProvider || null,
+          };
+          settingsRef.current = merged;
+          setSettings(merged);
+        } else {
+          settingsRef.current = loaded;
+          setSettings(loaded);
+          const persistedProvider = loaded.lastActiveProvider?.trim();
+          if (persistedProvider) {
+            preferredProviderRef.current = persistedProvider;
+            writeStoredActiveProvider(persistedProvider);
+            if (providersRef.current.some((p) => p.name === persistedProvider)) {
+              setActiveProviderState(persistedProvider);
+            }
+          }
+        }
         if (!startupAppliedRef.current) {
           startupAppliedRef.current = true;
           if (!deepLinkPendingRef.current && loaded.startupTab) {

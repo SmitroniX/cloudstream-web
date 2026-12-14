@@ -297,6 +297,7 @@ Error Response (1 line JSON + `\n`):
   "preferredLanguage": "en",
   "preferredLanguages": ["en"],
   "confirmOnExit": false,
+  "lastActiveProvider": null,
 
   "playerMode": "builtin",
   "customPlayerPath": null,

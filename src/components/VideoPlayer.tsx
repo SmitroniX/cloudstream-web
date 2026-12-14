@@ -35,6 +35,30 @@ interface VideoPlayerProps {
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const RESIZE_MODES: ResizeMode[] = ['contain', 'cover', 'fill'];
 const HUD_IDLE_MS = 10_000;
+const TIME_UPDATE_THROTTLE_MS = 180;
+const POINTER_MOVE_THROTTLE_MS = 250;
+const STORAGE_VOLUME_KEY = 'cs_player_volume';
+const STORAGE_MUTED_KEY = 'cs_player_muted';
+
+function readInitialVolume(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_VOLUME_KEY);
+    if (raw === null) return 1;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return 1;
+    return Math.min(1, Math.max(0, parsed));
+  } catch {
+    return 1;
+  }
+}
+
+function readInitialMuted(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_MUTED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
@@ -79,9 +103,10 @@ export function VideoPlayer({
 
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(session.startSecs ?? 0);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(1);
-  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState<number>(readInitialVolume);
+  const [muted, setMuted] = useState<boolean>(readInitialMuted);
   const [playbackRate, setPlaybackRate] = useState(
     settings.defaultPlaybackSpeed || 1,
   );
@@ -110,11 +135,23 @@ export function VideoPlayer({
   onSessionChangeRef.current = onSessionChange;
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
+  const bufferedEndRef = useRef(0);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const playbackRateRef = useRef(playbackRate);
+  playbackRateRef.current = playbackRate;
   const controlsHoveredRef = useRef(false);
   const playingRef = useRef(playing);
   playingRef.current = playing;
+  const hudVisibleRef = useRef(hudVisible);
+  hudVisibleRef.current = hudVisible;
   const activeDrawerRef = useRef(activeDrawer);
   activeDrawerRef.current = activeDrawer;
+  const lastPointerMoveRef = useRef<number>(0);
+  const lastTimeUpdateRef = useRef<number>(0);
+  const lastCueKeyRef = useRef<string>('');
 
   useEffect(() => {
     triedIndicesRef.current = new Set([session.selectedLinkIndex]);
@@ -249,6 +286,48 @@ export function VideoPlayer({
     [session],
   );
 
+  const applyVolume = useCallback((nextVol: number, nextMuted?: boolean) => {
+    const clamped = Math.round(Math.min(1, Math.max(0, nextVol)) * 100) / 100;
+    const resolvedMuted = nextMuted !== undefined ? nextMuted : clamped === 0;
+    volumeRef.current = clamped;
+    mutedRef.current = resolvedMuted;
+    const video = videoRef.current;
+    if (video) {
+      video.volume = clamped;
+      video.muted = resolvedMuted;
+    }
+    setVolume(clamped);
+    setMuted(resolvedMuted);
+    try {
+      localStorage.setItem(STORAGE_VOLUME_KEY, String(clamped));
+      localStorage.setItem(STORAGE_MUTED_KEY, String(resolvedMuted));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const applyMuted = useCallback((nextMuted: boolean) => {
+    mutedRef.current = nextMuted;
+    const video = videoRef.current;
+    if (video) {
+      video.muted = nextMuted;
+    }
+    setMuted(nextMuted);
+    try {
+      localStorage.setItem(STORAGE_MUTED_KEY, String(nextMuted));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // Apply persisted volume/mute immediately when <video> mounts
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.volume = volumeRef.current;
+    video.muted = mutedRef.current;
+  }, []);
+
   const scheduleHideHud = useCallback(() => {
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     hideTimerRef.current = window.setTimeout(() => {
@@ -259,14 +338,33 @@ export function VideoPlayer({
       ) {
         return;
       }
+      hudVisibleRef.current = false;
       setHudVisible(false);
       setActiveDrawer(null);
     }, HUD_IDLE_MS);
   }, []);
 
   const revealHud = useCallback(() => {
-    setHudVisible(true);
+    if (!hudVisibleRef.current) {
+      hudVisibleRef.current = true;
+      setHudVisible(true);
+    }
     scheduleHideHud();
+  }, [scheduleHideHud]);
+
+  const handlePointerMove = useCallback(() => {
+    if (!hudVisibleRef.current) {
+      hudVisibleRef.current = true;
+      setHudVisible(true);
+      lastPointerMoveRef.current = performance.now();
+      scheduleHideHud();
+      return;
+    }
+    const now = performance.now();
+    if (now - lastPointerMoveRef.current >= POINTER_MOVE_THROTTLE_MS) {
+      lastPointerMoveRef.current = now;
+      scheduleHideHud();
+    }
   }, [scheduleHideHud]);
 
   useEffect(() => {
@@ -280,8 +378,14 @@ export function VideoPlayer({
     if (playing && hudVisible) {
       scheduleHideHud();
     } else if (!playing) {
-      setHudVisible(true);
-      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+      if (!hudVisibleRef.current) {
+        hudVisibleRef.current = true;
+        setHudVisible(true);
+      }
+      if (hideTimerRef.current) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
     }
   }, [playing, hudVisible, scheduleHideHud]);
 
@@ -372,16 +476,24 @@ export function VideoPlayer({
       hlsRef.current = null;
     }
 
+    bufferedEndRef.current = 0;
+    setBufferedEnd(0);
+    lastTimeUpdateRef.current = 0;
+    video.volume = volumeRef.current;
+    video.muted = mutedRef.current;
+
     const isHls =
       activeLink.linkType === 'M3u8' ||
       activeLink.url.toLowerCase().includes('.m3u8');
 
     const applyInitialSeek = () => {
-      const target = session.startSecs ?? currentTime;
+      const target = session.startSecs ?? currentTimeRef.current;
       if (target > 1 && Number.isFinite(target)) {
         video.currentTime = target;
       }
-      video.playbackRate = playbackRate;
+      video.volume = volumeRef.current;
+      video.muted = mutedRef.current;
+      video.playbackRate = playbackRateRef.current;
       video.play().catch(() => {});
       setLoadingStream(false);
     };
@@ -431,22 +543,29 @@ export function VideoPlayer({
     for (let i = 0; i < tracks.length; i += 1) {
       tracks[i].mode = i === selectedSubIndex ? 'hidden' : 'disabled';
     }
-    if (selectedSubIndex < 0) {
+    if (selectedSubIndex < 0 && lastCueKeyRef.current !== '') {
+      lastCueKeyRef.current = '';
       setActiveCueLines([]);
     }
   }, [selectedSubIndex, subtitleUrls]);
 
-  // Sync active subtitle cues with subtitleDelayMs
+  // Sync active subtitle cues with subtitleDelayMs, deduplicating identical cue text
   const updateSubtitleOverlay = useCallback(
     (timeSecs: number) => {
       const video = videoRef.current;
       if (!video || selectedSubIndex < 0) {
-        setActiveCueLines([]);
+        if (lastCueKeyRef.current !== '') {
+          lastCueKeyRef.current = '';
+          setActiveCueLines([]);
+        }
         return;
       }
       const track = video.textTracks[selectedSubIndex];
       if (!track || !track.cues) {
-        setActiveCueLines([]);
+        if (lastCueKeyRef.current !== '') {
+          lastCueKeyRef.current = '';
+          setActiveCueLines([]);
+        }
         return;
       }
       const adjustedTime = timeSecs - subtitleDelayMs / 1000;
@@ -460,14 +579,18 @@ export function VideoPlayer({
           }
         }
       }
-      setActiveCueLines(lines);
+      const cueKey = lines.join('\n');
+      if (cueKey !== lastCueKeyRef.current) {
+        lastCueKeyRef.current = cueKey;
+        setActiveCueLines(lines);
+      }
     },
     [selectedSubIndex, subtitleDelayMs],
   );
 
   useEffect(() => {
-    updateSubtitleOverlay(currentTime);
-  }, [currentTime, subtitleDelayMs, selectedSubIndex, updateSubtitleOverlay]);
+    updateSubtitleOverlay(videoRef.current?.currentTime ?? currentTimeRef.current);
+  }, [subtitleDelayMs, selectedSubIndex, updateSubtitleOverlay]);
 
   // Periodic watch progress save every 5 seconds while playing
   useEffect(() => {
@@ -506,6 +629,26 @@ export function VideoPlayer({
     revealHud();
   }, [revealHud]);
 
+  const syncBuffered = useCallback((video: HTMLVideoElement) => {
+    const buf = video.buffered;
+    if (!buf || buf.length === 0) return;
+    const t = video.currentTime;
+    let maxEnd = 0;
+    for (let i = 0; i < buf.length; i += 1) {
+      if (buf.start(i) <= t + 1 && buf.end(i) > maxEnd) {
+        maxEnd = buf.end(i);
+      }
+    }
+    if (maxEnd === 0) {
+      maxEnd = buf.end(buf.length - 1);
+    }
+    const dur = Number.isFinite(video.duration) ? video.duration : 0;
+    if (Math.abs(maxEnd - bufferedEndRef.current) >= 0.5 || (dur > 0 && maxEnd >= dur)) {
+      bufferedEndRef.current = maxEnd;
+      setBufferedEnd(maxEnd);
+    }
+  }, []);
+
   const seekBy = useCallback(
     (deltaSecs: number) => {
       const video = videoRef.current;
@@ -515,19 +658,23 @@ export function VideoPlayer({
         : video.currentTime + Math.max(0, deltaSecs);
       const next = Math.min(maxTime, Math.max(0, video.currentTime + deltaSecs));
       video.currentTime = next;
+      lastTimeUpdateRef.current = performance.now();
+      currentTimeRef.current = next;
       setCurrentTime(next);
+      updateSubtitleOverlay(next);
       revealHud();
     },
-    [revealHud],
+    [revealHud, updateSubtitleOverlay],
   );
 
   const toggleMute = useCallback(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.muted = !video.muted;
-    setMuted(video.muted);
+    if (mutedRef.current && volumeRef.current === 0) {
+      applyVolume(0.5, false);
+    } else {
+      applyMuted(!mutedRef.current);
+    }
     revealHud();
-  }, [revealHud]);
+  }, [applyMuted, applyVolume, revealHud]);
 
   const toggleFullscreen = useCallback(() => {
     const el = containerRef.current;
@@ -568,19 +715,14 @@ export function VideoPlayer({
           break;
         case 'ArrowUp': {
           e.preventDefault();
-          const nextVol = Math.min(1, video.volume + 0.1);
-          video.volume = nextVol;
-          video.muted = false;
-          setVolume(nextVol);
-          setMuted(false);
+          applyVolume(volumeRef.current + 0.1, false);
           revealHud();
           break;
         }
         case 'ArrowDown': {
           e.preventDefault();
-          const nextVol = Math.max(0, video.volume - 0.1);
-          video.volume = nextVol;
-          setVolume(nextVol);
+          const nextVol = Math.max(0, volumeRef.current - 0.1);
+          applyVolume(nextVol, nextVol === 0 ? true : mutedRef.current);
           revealHud();
           break;
         }
@@ -610,6 +752,7 @@ export function VideoPlayer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeDrawer,
+    applyVolume,
     handleClose,
     revealHud,
     seekBy,
@@ -618,6 +761,17 @@ export function VideoPlayer({
     toggleMute,
     togglePlay,
   ]);
+
+  const handleVideoWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (e.deltaY === 0) return;
+      const delta = e.deltaY < 0 ? 0.05 : -0.05;
+      const nextVol = Math.min(1, Math.max(0, volumeRef.current + delta));
+      applyVolume(nextVol, nextVol === 0);
+      revealHud();
+    },
+    [applyVolume, revealHud],
+  );
 
   const hasNextEpisode =
     session.episodes != null &&
@@ -751,7 +905,7 @@ export function VideoPlayer({
     <div
       ref={containerRef}
       onMouseEnter={revealHud}
-      onMouseMove={revealHud}
+      onMouseMove={handlePointerMove}
       className={`fixed inset-0 z-[60] flex flex-col bg-black select-none ${
         showHud ? '' : 'cursor-none'
       }`}
@@ -759,6 +913,8 @@ export function VideoPlayer({
       {/* Video Surface */}
       <div
         onClick={togglePlay}
+        onDoubleClick={toggleFullscreen}
+        onWheel={handleVideoWheel}
         className="relative flex flex-1 items-center justify-center overflow-hidden"
       >
         <video
@@ -770,15 +926,35 @@ export function VideoPlayer({
             setPlaying(false);
             persistProgress();
           }}
-          onEnded={() => {
+          onEnded={(e) => {
+            const dur = e.currentTarget.duration;
+            if (Number.isFinite(dur) && dur > 0) {
+              lastTimeUpdateRef.current = performance.now();
+              currentTimeRef.current = dur;
+              setCurrentTime(dur);
+              updateSubtitleOverlay(dur);
+            }
             if (settings.autoPlayNext && hasNextEpisode && !nextEpBusy) {
               handleNextEpisode();
             }
           }}
+          onProgress={(e) => syncBuffered(e.currentTarget)}
           onTimeUpdate={(e) => {
-            const t = e.currentTarget.currentTime;
-            setCurrentTime(t);
+            const video = e.currentTarget;
+            const t = video.currentTime;
+            currentTimeRef.current = t;
             updateSubtitleOverlay(t);
+
+            const now = performance.now();
+            const isAtEnd =
+              Number.isFinite(video.duration) &&
+              video.duration > 0 &&
+              t >= video.duration - 0.1;
+            if (now - lastTimeUpdateRef.current >= TIME_UPDATE_THROTTLE_MS || isAtEnd) {
+              lastTimeUpdateRef.current = now;
+              setCurrentTime(t);
+              syncBuffered(video);
+            }
           }}
           onDurationChange={(e) => setDuration(e.currentTarget.duration)}
           onWaiting={() => setLoadingStream(true)}
@@ -841,7 +1017,9 @@ export function VideoPlayer({
         {streamError && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute max-w-md rounded-2xl border border-red-500/30 bg-[#14171C]/95 p-6 text-center shadow-2xl"
+            onDoubleClick={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            className="absolute max-w-md transform-gpu rounded-2xl border border-red-500/30 bg-[#12151C]/95 p-6 text-center shadow-2xl"
           >
             <p className="text-sm font-semibold text-red-300">Playback Error</p>
             <p className="mt-1.5 text-xs text-slate-300">{streamError}</p>
@@ -891,16 +1069,16 @@ export function VideoPlayer({
           controlsHoveredRef.current = false;
           scheduleHideHud();
         }}
-        className={`pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent px-6 py-4 transition-opacity duration-300 ${
-          showHud ? 'opacity-100' : 'opacity-0'
+        className={`absolute inset-x-0 top-0 flex transform-gpu items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent px-6 py-4 transition-opacity duration-300 ${
+          showHud ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
         }`}
       >
-        <div className="pointer-events-auto flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={handleClose}
             title="Back (Esc)"
-            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-black/50 px-3.5 text-xs font-semibold text-white backdrop-blur-md transition-colors hover:bg-white/20"
+            className="inline-flex h-9 transform-gpu items-center gap-1.5 rounded-full border border-white/15 bg-black/75 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/20"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>Back</span>
@@ -916,11 +1094,11 @@ export function VideoPlayer({
           </div>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={handleOpenExternal}
-            className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/50 px-3.5 py-1.5 text-xs font-medium text-slate-100 backdrop-blur-md hover:bg-white/15"
+            className="inline-flex transform-gpu items-center gap-1.5 rounded-full border border-white/15 bg-black/75 px-3.5 py-1.5 text-xs font-medium text-slate-100 hover:bg-white/15"
           >
             <ExternalLink className="h-3.5 w-3.5" />
             External Player
@@ -938,8 +1116,8 @@ export function VideoPlayer({
           controlsHoveredRef.current = false;
           scheduleHideHud();
         }}
-        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-6 pt-8 pb-5 transition-opacity duration-300 ${
-          showHud ? 'opacity-100' : 'pointer-events-none opacity-0'
+        className={`absolute inset-x-0 bottom-0 transform-gpu bg-gradient-to-t from-black/90 via-black/60 to-transparent px-6 pt-8 pb-5 transition-opacity duration-300 ${
+          showHud ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
         }`}
       >
         {/* Seek Bar */}
@@ -947,19 +1125,39 @@ export function VideoPlayer({
           <span className="w-12 text-right font-mono text-xs text-slate-200">
             {formatDuration(currentTime)}
           </span>
-          <input
-            type="range"
-            min={0}
-            max={duration > 0 ? duration : 100}
-            step={0.5}
-            value={Math.min(currentTime, duration || 100)}
-            onChange={(e) => {
-              const next = Number(e.target.value);
-              if (videoRef.current) videoRef.current.currentTime = next;
-              setCurrentTime(next);
-            }}
-            className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-white/20 accent-[#F5B82E]"
-          />
+          <div className="relative flex h-5 flex-1 items-center">
+            <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-white/20">
+              <div
+                className="h-full rounded-full bg-white/35 transition-[width] duration-200"
+                style={{
+                  width: `${duration > 0 ? Math.min(100, Math.max(0, (bufferedEnd / duration) * 100)) : 0}%`,
+                }}
+              />
+            </div>
+            <div
+              className="pointer-events-none absolute left-0 h-1.5 rounded-full bg-[#F5B82E]"
+              style={{
+                width: `${duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0}%`,
+              }}
+            />
+            <input
+              type="range"
+              min={0}
+              max={duration > 0 ? duration : 100}
+              step={0.5}
+              value={Math.min(currentTime, duration || 100)}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                if (videoRef.current) videoRef.current.currentTime = next;
+                lastTimeUpdateRef.current = performance.now();
+                currentTimeRef.current = next;
+                setCurrentTime(next);
+                updateSubtitleOverlay(next);
+                revealHud();
+              }}
+              className="relative z-10 h-4 w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#F5B82E] [&::-webkit-slider-thumb]:shadow [&::-webkit-slider-thumb]:transition-transform hover:[&::-webkit-slider-thumb]:scale-125"
+            />
+          </div>
           <span className="w-12 font-mono text-xs text-slate-400">
             {formatDuration(duration)}
           </span>
@@ -1005,7 +1203,7 @@ export function VideoPlayer({
                 type="button"
                 onClick={() => seekBy(skipIntroSecs)}
                 title={`Skip Intro (+${skipIntroSecs}s)`}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-white/15 px-3 text-xs font-semibold text-white backdrop-blur-md hover:bg-white/25"
+                className="inline-flex h-9 transform-gpu items-center gap-1.5 rounded-full border border-white/15 bg-[#12151C]/95 px-3 text-xs font-semibold text-white hover:bg-white/20"
               >
                 <FastForward className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
                 Skip Intro (+{skipIntroSecs}s)
@@ -1047,13 +1245,8 @@ export function VideoPlayer({
                 step={0.05}
                 value={muted ? 0 : volume}
                 onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (videoRef.current) {
-                    videoRef.current.volume = val;
-                    videoRef.current.muted = val === 0;
-                  }
-                  setVolume(val);
-                  setMuted(val === 0);
+                  applyVolume(Number(e.target.value));
+                  revealHud();
                 }}
                 className="h-1 w-20 cursor-pointer accent-[#F5B82E]"
               />
@@ -1122,12 +1315,13 @@ export function VideoPlayer({
 
             {/* Popover Drawers */}
             {activeDrawer === 'speed' && (
-              <div className="absolute right-0 bottom-12 w-36 rounded-2xl border border-white/10 bg-[#14171C]/95 p-1.5 shadow-2xl backdrop-blur-md">
+              <div className="absolute right-0 bottom-12 w-36 transform-gpu rounded-2xl border border-white/10 bg-[#12151C]/95 p-1.5 shadow-2xl">
                 {SPEEDS.map((spd) => (
                   <button
                     key={spd}
                     type="button"
                     onClick={() => {
+                      playbackRateRef.current = spd;
                       setPlaybackRate(spd);
                       if (videoRef.current) videoRef.current.playbackRate = spd;
                       setActiveDrawer(null);
@@ -1146,7 +1340,7 @@ export function VideoPlayer({
             )}
 
             {activeDrawer === 'subtitles' && (
-              <div className="absolute right-0 bottom-12 max-h-72 w-64 overflow-y-auto rounded-2xl border border-white/10 bg-[#14171C]/95 p-2 shadow-2xl backdrop-blur-md space-y-1">
+              <div className="absolute right-0 bottom-12 max-h-72 w-64 transform-gpu space-y-1 overflow-y-auto rounded-2xl border border-white/10 bg-[#12151C]/95 p-2 shadow-2xl">
                 <div className="mb-1.5 flex items-center justify-between rounded-xl bg-white/[0.05] px-2.5 py-1.5 text-[11px]">
                   <span className="text-slate-300">Delay: {subtitleDelayMs}ms</span>
                   <div className="flex items-center gap-1">
@@ -1202,7 +1396,7 @@ export function VideoPlayer({
             )}
 
             {activeDrawer === 'sources' && (
-              <div className="absolute right-0 bottom-12 max-h-64 w-72 overflow-y-auto rounded-2xl border border-white/10 bg-[#14171C]/95 p-1.5 shadow-2xl backdrop-blur-md">
+              <div className="absolute right-0 bottom-12 max-h-64 w-72 transform-gpu overflow-y-auto rounded-2xl border border-white/10 bg-[#12151C]/95 p-1.5 shadow-2xl">
                 {session.links.map((link, idx) => (
                   <button
                     key={`${link.url}-${idx}`}

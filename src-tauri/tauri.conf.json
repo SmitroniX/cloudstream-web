@@ -28,6 +28,10 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi", "deb", "appimage"],
+    "publisher": "CloudStream Desktop Contributors",
+    "category": "Video",
+    "shortDescription": "Cross-platform desktop streaming client for CloudStream .cs3 extensions",
+    "longDescription": "Native Windows and Linux desktop client for CloudStream with built-in .cs3 extension runtime, local HLS/subtitle proxy, Serivia-inspired UI, and external mpv/VLC support.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -35,6 +39,12 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
-    "resources": []
+    "resources": [],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "compression": "lzma"
+      }
+    }
   }
 }

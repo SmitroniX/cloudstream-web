@@ -1,147 +1,134 @@
-# CloudStream Desktop
+<div align="center">
+  <img src="src-tauri/icons/128x128@2x.png" alt="CloudStream Desktop Logo" width="96" height="96" />
+  <h1>CloudStream Desktop</h1>
+  <p><strong>Native Windows &amp; Linux desktop client for CloudStream <code>.cs3</code> extensions — powered by Rust, Tauri v2, and an embedded self-contained JVM extension runtime.</strong></p>
 
-Cross-platform Windows & Linux desktop media streaming client built in Rust (**Tauri v2**) with native `.cs3` CloudStream extension support via an isolated JVM sidecar, a local Rust HTTP/HLS/subtitle/image proxy, a built-in `hls.js` theater player, and external `mpv` / `vlc` / `ffplay` integration.
+  <p>
+    <a href="https://github.com/hehewhy321-afk/cloudstream-desktop/actions/workflows/build.yml">
+      <img src="https://github.com/hehewhy321-afk/cloudstream-desktop/actions/workflows/build.yml/badge.svg" alt="Build & Test" />
+    </a>
+    <a href="https://github.com/hehewhy321-afk/cloudstream-desktop/releases">
+      <img src="https://img.shields.io/github/v/release/hehewhy321-afk/cloudstream-desktop?include_prereleases&label=Release&color=f5b82e" alt="Latest Release" />
+    </a>
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="GPL-3.0 License" />
+    </a>
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-181C22?logo=windows&logoColor=white" alt="Platforms" />
+    <img src="https://img.shields.io/badge/Built%20With-Rust%20%2B%20Tauri%20v2-orange" alt="Rust + Tauri v2" />
+  </p>
+</div>
+
+<br />
+
+<div align="center">
+  <img src="docs/screenshots/app-home.png" alt="CloudStream Desktop Home Screen" width="920" />
+</div>
+
+---
+
+## Highlights
+
+- **Full Existing `.cs3` Extension Support** — Run real CloudStream Android extensions (`repo.json`, `plugins.json`, `.cs3` DEX plugins, and `cloudstreamrepo://` links) natively on Windows and Linux without an Android emulator.
+- **Zero Prerequisites for End Users** — Release builds embed the frontend, Rust streaming proxy, `.cs3` runtime (`cs3-runtime-all.jar`), and a minimized `jlink` Java runtime inside a **single standalone executable** or **Windows/Linux installer**. No manual Java or external media player setup required.
+- **Built-In Theater Player (`hls.js` + HTML5)** — Plays HLS (`.m3u8`) and direct video streams out of the box through an embedded local Rust HTTP/CORS/Range proxy, with automatic server fallback, persistent volume, 10-second cursor-idle HUD, custom subtitle styling, and keyboard shortcuts (`Space`, `Left/Right`, `Up/Down`, `M`, `F`, `Esc`).
+- **External Player Integration (`mpv` / `VLC` / `ffplay`)** — Optional one-click handoff with headers, `Referer`, subtitles, start timestamp, and live `mpv` IPC watch-progress sync.
+- **Serivia-Inspired Cinema UI** — Stacked spotlight hero carousel, Latest-first section ordering, sidebar **Continue Watching** cards, multi-provider global search (`Ctrl+K`), favorites/library tracking, offline downloads, and full CloudStream App Settings parity (Themes, Subtitles, DNS-over-HTTPS, Proxy, Storage Stats, JSON Backup/Restore).
+
+---
+
+## Download & Install
+
+Grab the latest build from [**GitHub Releases**](https://github.com/hehewhy321-afk/cloudstream-desktop/releases):
+
+| Platform | Package | How to Use |
+|---|---|---|
+| **Windows (x64)** | `CloudStream Desktop_<version>_x64-setup.exe` *(Recommended)* | Standard Windows installer with Start Menu shortcut & uninstaller (`currentUser` install, no admin required). |
+| **Windows (x64)** | `CloudStream Desktop_<version>_x64_en-US.msi` | Windows MSI enterprise/standard installer. |
+| **Windows (x64)** | `CloudStreamDesktop-windows-x86_64.exe` *(Portable)* | Single-file executable — copy anywhere and double-click. Extracts its runtime automatically on first launch. |
+| **Linux (x64)** | `.AppImage` / `.deb` | Run the AppImage (`chmod +x` then launch) or install the `.deb` via `sudo apt install ./CloudStream*.deb`. |
+| **Linux (x64)** | `CloudStreamDesktop-linux-x86_64` *(Portable)* | Single-file executable (`chmod +x` then run). |
+
+> **First Launch:** The first startup takes a couple of seconds while the self-contained runtime unpacks into your local app data folder. Every subsequent launch starts immediately.
+
+---
 
 ## Architecture
 
-- **`src/`** — React 19 + TypeScript + Tailwind CSS v4 + `hls.js` desktop UI.
-- **`src-tauri/`** — Tauri v2 application shell, IPC command handlers, and external player launcher / `mpv` IPC progress tracker.
-- **`crates/cs-core/`** — Canonical `camelCase` data models, platform paths, SQLite (`rusqlite` bundled) persistence, repository/plugin manager, and async download manager.
-- **`crates/cs-proxy/`** — Local `127.0.0.1:0` `axum` proxy rewriting HLS manifests, injecting `Referer`/custom headers, supporting HTTP `Range` seeking, proxying images, and converting `.srt`/`.ass` subtitles to WebVTT.
-- **`crates/cs-bridge/`** — Rust subprocess manager & multiplexed NDJSON JSON-RPC 2.0 client for the JVM sidecar.
-- **`cs3-runtime/`** — Self-contained Gradle-wrapped Kotlin/JVM sidecar translating `.cs3` DEX plugins (`dex2jar`) and running CloudStream `MainAPI` / `ExtractorApi` providers with Android compatibility shims.
+| Component | Path | Responsibility |
+|---|---|---|
+| **Desktop UI** | [`src/`](src/) | React 19, TypeScript, Tailwind CSS v4, `hls.js` theater player, Serivia theme, and App Settings. |
+| **Tauri Shell** | [`src-tauri/`](src-tauri/) | Native window host, 47 IPC commands, embedded runtime self-extractor, `cloudstreamrepo://` protocol handler, and external player launcher. |
+| **Core Engine** | [`crates/cs-core/`](crates/cs-core/) | Canonical models, cross-platform paths, bundled SQLite (`rusqlite`), repository/`cloudstreamrepo://` parser, `.cs3` validator, and async downloader. |
+| **Stream Proxy** | [`crates/cs-proxy/`](crates/cs-proxy/) | Local `127.0.0.1:0` `axum` server rewriting HLS playlists, forwarding headers/`Referer`/`Range`, proxying images, and converting `.srt`/`.ass` subtitles to WebVTT. |
+| **Sidecar Bridge** | [`crates/cs-bridge/`](crates/cs-bridge/) | Subprocess lifecycle manager & multiplexed NDJSON JSON-RPC 2.0 client with `CREATE_NO_WINDOW` on Windows and crash auto-restart. |
+| **`.cs3` JVM Runtime** | [`cs3-runtime/`](cs3-runtime/) | Self-contained Gradle 9.2.1 Kotlin/JVM sidecar translating `.cs3` `classes.dex` via `dex2jar`, shimming `com.lagradost.cloudstream3.*` & `android.*`, and running plugins in isolated `URLClassLoader`s. |
 
 ---
 
-## Prerequisites
+## Adding Extensions
 
-### Common
-- **Rust** (`rustup` / `cargo` — `1.93.1` or newer)
-- **Node.js 22+** and `npm`
-- **Java 17–25** (e.g., Eclipse Temurin JDK 21 or 25) available via `JAVA_HOME`, `PATH`, or configured in **Settings -> Java Path**. No global Gradle installation is needed; `cs3-runtime/` includes a Gradle 9.2.1 wrapper.
-
-### Windows
-- **Windows 10 / 11** (WebView2 Runtime is included on modern Windows)
-- **Visual Studio Build Tools** (MSVC C++ toolchain + Windows SDK for Rust/Tauri)
-
-### Linux (Debian / Ubuntu)
-Install the Tauri v2 / WebKitGTK system packages:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y \
-  libwebkit2gtk-4.1-dev \
-  libayatana-appindicator3-dev \
-  librsvg2-dev \
-  libssl-dev \
-  libxdo-dev \
-  build-essential \
-  curl \
-  wget \
-  file \
-  patchelf
-```
-
-### Optional Media Tools
-- **`mpv`**, **`vlc`**, or **`ffplay`** — Auto-detected for external playback. Launching **`mpv`** automatically attaches an IPC socket/pipe (`--input-ipc-server`) to sync watch progress back to the local database.
-- **`ffmpeg`** — Used when downloading HLS (`.m3u8`) streams as `.mp4` (falls back to concatenated `.ts` segments if `ffmpeg` is absent).
+1. Open **Extensions** in the sidebar.
+2. Browse the pre-configured **Raghav Repo** or **Suggested Repositories** (including direct `cloudstreamrepo://` previews and the [CloudStream Extensions Wiki](https://cloudstream.miraheze.org/wiki/List_of_extensions)).
+3. Click **Install** on any extension, or import a local `.cs3` file from disk.
+4. Return to **Home** — your selected provider is remembered across app restarts and **Latest** feeds load automatically.
 
 ---
 
-## Building & Running
+## Building from Source
 
-### 1. Build the JVM `.cs3` Runtime JAR
-The desktop app expects `cs3-runtime/build/libs/cs3-runtime-all.jar` at runtime and when bundling.
+### Prerequisites
+- **Rust** (`1.93+` via `rustup`)
+- **Node.js** (`22+`) & `npm`
+- **JDK** (`17–25`, e.g., Eclipse Temurin JDK 21 or 25) with `jlink` — no global Gradle needed (`cs3-runtime/` includes Gradle 9.2.1 wrapper)
+- **Linux only (Debian/Ubuntu):**
+  ```bash
+  sudo apt-get update && sudo apt-get install -y \
+    libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+    libssl-dev libxdo-dev build-essential curl wget file patchelf zip
+  ```
 
-**Windows (PowerShell):**
+### Development Mode
 ```powershell
+# 1. Build the JVM extension runtime JAR
 cd cs3-runtime
-.\gradlew.bat fatJar
+.\gradlew.bat fatJar   # Linux: ./gradlew fatJar
 cd ..
-```
 
-**Linux:**
-```bash
-cd cs3-runtime
-chmod +x gradlew
-./gradlew fatJar
-cd ..
-```
-
-### 2. Install Frontend Dependencies
-```bash
+# 2. Install frontend packages & launch Tauri dev window
 npm install
-```
-
-### 3. Run in Development Mode
-Either launch via the Tauri v2 CLI (which starts Vite automatically and opens the native window):
-
-```bash
 npx @tauri-apps/cli@2 dev
 ```
 
-Or run the frontend and Rust backend in two separate terminals:
-```bash
-# Terminal 1 (Vite dev server on http://localhost:1420)
-npm run dev
-
-# Terminal 2 (Tauri shell)
-cargo run -p cloudstream-desktop
-```
-
-### 4. Build Standalone Single-File Release & Installers (Embedded JRE)
-Use the release packaging scripts to build `cs3-runtime-all.jar`, stage a minimized `jlink` JRE + `cs3-runtime-all.jar` into `src-tauri/embedded-runtime.zip`, build the production frontend (`dist/`), and compile the Tauri release binary with `--features "custom-protocol,embed-runtime"` (DevTools stripped). Both the frontend and compressed JVM runtime are compiled directly inside the executable—no sibling `resources/` folder and no system Java installation required. On first launch, the embedded runtime self-extracts once into `<data_dir>/runtime/<hash>/`.
-
+### Build True Single-File Release & Installers
 **Windows (PowerShell):**
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1
 ```
 Produces:
-- Single standalone executable: `dist-portable/CloudStreamDesktop.exe`
-- Installers (when NSIS/WiX are available): `target/release/bundle/nsis/*.exe` and `target/release/bundle/msi/*.msi`
+- `dist-portable/CloudStreamDesktop.exe` (single-file standalone executable)
+- `target/release/bundle/nsis/CloudStream Desktop_<version>_x64-setup.exe`
+- `target/release/bundle/msi/CloudStream Desktop_<version>_x64_en-US.msi`
 
 **Linux:**
 ```bash
 chmod +x scripts/build-release.sh
 ./scripts/build-release.sh
 ```
-Produces:
-- Single standalone binary: `dist-portable/CloudStreamDesktop`
-- Packages: `target/release/bundle/deb/*.deb` and `target/release/bundle/appimage/*.AppImage`
 
-> **Java Discovery Priority:** At runtime, CloudStream Desktop checks (1) explicit **Settings → Java Path**, (2) self-extracted embedded JRE (`<data_dir>/runtime/<hash>/jre`), (3) executable-adjacent `resources/jre/` or `jre/`, (4) `JAVA_HOME`, and (5) `PATH` / standard system JDK directories.
-
----
-
-## Running Tests
-
-### JVM Sidecar Tests (`cs3-runtime`)
+### Run Test Suites
 ```powershell
-# Windows
-cd cs3-runtime
-.\gradlew.bat test fatJar
-```
-```bash
-# Linux
-cd cs3-runtime
-./gradlew test fatJar
-```
-
-### Rust Workspace Tests
-```bash
+cd cs3-runtime && .\gradlew.bat test fatJar && cd ..
 cargo test --workspace
-```
-
-### Frontend Typecheck & Production Build
-```bash
-npx tsc --noEmit
-npm run build
+cargo clippy --workspace --all-targets -- -D warnings
+npx tsc --noEmit && npm run build
 ```
 
 ---
 
-## External Player & Data Notes
+## Contributing & License
 
-- **External Players:** Detected across `PATH` and standard install locations (`Program Files`, `LocalAppData`, `scoop`, Chocolatey on Windows; `/usr/bin`, `/usr/local/bin`, `/snap/bin`, and Flatpak exports on Linux). You can also specify a custom binary path in **Settings**.
-- **Extensions:** Add CloudStream repository URLs (`repo.json` or `plugins.json`) or import local `.cs3` files on the **Extensions** page. Open the **JVM `.cs3` Runtime Diagnostics** drawer there to inspect Java detection, loaded plugins, live stderr logs, or restart the sidecar.
-- **Local Data & Cache:** Stored in platform-native `ProjectDirs("dev", "cloudstream", "CloudStreamDesktop")` directories (SQLite database `cloudstream.db`, downloaded `.cs3` plugins, SHA-256 DEX translation cache, and default downloads under `<Downloads>/CloudStream`).
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and [LICENSE](LICENSE) (GNU GPL v3.0).
+
+## Disclaimer
+
+CloudStream Desktop is a standalone media player and extension host shell. It does **not** bundle, host, or distribute any copyrighted media content. Users are solely responsible for the third-party repositories and `.cs3` extensions they choose to install and use.

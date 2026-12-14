@@ -201,6 +201,7 @@ export interface AppSettings {
   preferredLanguage: string;
   preferredLanguages: string[];
   confirmOnExit: boolean;
+  lastActiveProvider?: string | null;
 
   playerMode: PlayerMode;
   customPlayerPath?: string | null;
@@ -257,6 +258,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   preferredLanguage: 'en',
   preferredLanguages: ['en'],
   confirmOnExit: false,
+  lastActiveProvider: null,
 
   playerMode: 'builtin',
   customPlayerPath: null,
