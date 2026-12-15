@@ -115,6 +115,18 @@ class RpcDispatcher(
                 handleLoadLinks(apiName, data)
             }
 
+            "getPluginSettings" -> {
+                val pluginId = params.requiredText("pluginId")
+                loader.getPluginSettings(pluginId)
+            }
+
+            "savePluginSettings" -> {
+                val pluginId = params.requiredText("pluginId")
+                val domainOverrides = params.stringMap("domainOverrides")
+                val entries = params.stringMap("entries")
+                loader.savePluginSettings(pluginId, domainOverrides, entries)
+            }
+
             else -> throw IllegalArgumentException("Method not found: $method")
         }
     }
@@ -233,6 +245,20 @@ class RpcDispatcher(
             throw IllegalArgumentException("Param '$field' must be a non-empty string")
         }
         return node.asText()
+    }
+
+    private fun JsonNode.stringMap(field: String): Map<String, String> {
+        val node = get(field) ?: return emptyMap()
+        if (!node.isObject) return emptyMap()
+        val out = linkedMapOf<String, String>()
+        val fields = node.fields()
+        while (fields.hasNext()) {
+            val (k, v) = fields.next()
+            if (!v.isNull) {
+                out[k] = if (v.isTextual) v.asText() else v.toString()
+            }
+        }
+        return out
     }
 
     private fun successJson(idNode: JsonNode, result: Any): String {

@@ -1,39 +1,39 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Bell,
   Check,
   ChevronDown,
-  RefreshCw,
+  Monitor,
+  Moon,
+  PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   SlidersHorizontal,
+  Sun,
   X,
 } from 'lucide-react';
-import * as api from '../api/tauri';
 import { useApp } from '../context/AppContext';
-import { extractErrorMessage } from '../utils/format';
 
 export function TopBar() {
   const {
     providers,
     activeProvider,
     setActiveProvider,
-    runtimeStatus,
-    runtimeBootState,
+    settings,
+    cycleThemeMode,
+    sidebarMode,
+    cycleSidebarMode,
     setActiveTab,
     canGoBack,
     goBack,
     closeMediaDetails,
     globalSearchQuery,
     triggerGlobalSearch,
-    refreshRuntimeAndProviders,
-    triggerRefreshHome,
-    notify,
   } = useApp();
 
   const [draft, setDraft] = useState(globalSearchQuery);
   const [providerMenuOpen, setProviderMenuOpen] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -71,32 +71,43 @@ export function TopBar() {
     triggerGlobalSearch(draft.trim());
   };
 
-  const handleRefresh = async () => {
-    if (refreshing) return;
-    setRefreshing(true);
-    try {
-      await api.refreshProviders();
-      await refreshRuntimeAndProviders();
-      triggerRefreshHome();
-      notify('Providers & feed refreshed', 'success');
-    } catch (err) {
-      notify(extractErrorMessage(err), 'error');
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  const isRunning = runtimeStatus?.running ?? false;
-  const isStarting =
-    !isRunning &&
-    runtimeBootState.phase !== 'ready' &&
-    runtimeBootState.phase !== 'error';
   const activeProvObj = providers.find((p) => p.name === activeProvider);
+  const themeLabel =
+    settings.theme === 'light'
+      ? 'Light'
+      : settings.theme === 'dark' ||
+        settings.theme === 'serivia' ||
+        settings.theme === 'amoled' ||
+        settings.theme === 'slate'
+      ? 'Dark'
+      : 'System';
 
   return (
     <header className="flex h-[70px] shrink-0 items-center justify-between gap-4 bg-[var(--bg-stage)] px-6">
-      {/* Left: Back Button + Rounded Provider Selector Pill */}
+      {/* Left: Sidebar Toggle + Back Button + Rounded Provider Selector Pill */}
       <div className="flex shrink-0 items-center gap-2.5">
+        <button
+          type="button"
+          onClick={cycleSidebarMode}
+          title={
+            sidebarMode === 'expanded'
+              ? 'Shrink sidebar'
+              : sidebarMode === 'compact'
+              ? 'Hide sidebar'
+              : 'Show sidebar'
+          }
+          aria-label="Toggle sidebar size"
+          className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
+        >
+          {sidebarMode === 'expanded' ? (
+            <PanelLeftClose className="h-4 w-4" />
+          ) : sidebarMode === 'compact' ? (
+            <PanelLeft className="h-4 w-4" />
+          ) : (
+            <PanelLeftOpen className="h-4 w-4" />
+          )}
+        </button>
+
         {canGoBack && (
           <button
             type="button"
@@ -230,84 +241,23 @@ export function TopBar() {
         </button>
       </form>
 
-      {/* Right: Refresh + Bell + Compact Status Pill */}
-      <div className="flex shrink-0 items-center gap-2.5">
+      {/* Right: Clean Theme Switcher (System / Light / Dark) */}
+      <div className="flex shrink-0 items-center gap-2">
         <button
           type="button"
-          onClick={handleRefresh}
-          disabled={refreshing}
-          title="Refresh providers & home feed"
-          className="flex h-10 items-center gap-2 rounded-full bg-[var(--bg-control)] px-3.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white disabled:opacity-60"
+          onClick={cycleThemeMode}
+          title={`Theme: ${themeLabel} (click to switch)`}
+          aria-label="Switch theme"
+          className="flex h-10 items-center gap-2 rounded-full bg-[var(--bg-control)] px-3.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
         >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin text-[var(--accent-brand)]' : ''}`}
-          />
-          <span className="hidden md:inline">Refresh</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            closeMediaDetails();
-            setActiveTab('extensions');
-          }}
-          title={
-            isStarting
-              ? runtimeBootState.message
-              : runtimeStatus?.lastError
-              ? extractErrorMessage(runtimeStatus.lastError)
-              : 'Extension Runtime Diagnostics & Updates'
-          }
-          className="relative flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
-        >
-          <Bell className="h-4 w-4" />
-          {!isRunning && !isStarting && (
-            <span className="absolute right-2.5 top-2.5 h-2 w-2 rounded-full bg-[var(--accent-brand)]" />
+          {settings.theme === 'light' ? (
+            <Sun className="h-4 w-4 text-[var(--accent-brand)]" />
+          ) : settings.theme === 'system' ? (
+            <Monitor className="h-4 w-4 text-[var(--accent-brand)]" />
+          ) : (
+            <Moon className="h-4 w-4 text-[var(--accent-brand)]" />
           )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            closeMediaDetails();
-            setActiveTab('extensions');
-          }}
-          title={
-            isStarting
-              ? runtimeBootState.message
-              : runtimeStatus?.lastError
-              ? extractErrorMessage(runtimeStatus.lastError)
-              : isRunning
-              ? `Java ${runtimeStatus?.javaVersion ?? ''} · ${runtimeStatus?.loadedPlugins ?? 0} plugins`
-              : 'Extension Runtime Offline'
-          }
-          className="flex h-10 items-center gap-2.5 rounded-full bg-[var(--bg-control)] px-3.5 text-xs transition-colors hover:bg-[var(--bg-control-hover)]"
-        >
-          <span
-            className={`h-2 w-2 rounded-full ${
-              isRunning
-                ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]'
-                : isStarting
-                ? 'animate-pulse bg-[var(--accent-brand)] shadow-[0_0_8px_rgba(245,184,46,0.7)]'
-                : 'bg-red-400/90 shadow-[0_0_8px_rgba(248,113,113,0.65)]'
-            }`}
-          />
-          <div className="hidden text-left leading-tight sm:block">
-            <p className="text-[12px] font-semibold text-white">
-              {isRunning
-                ? `${runtimeStatus?.providerCount ?? 0} Providers`
-                : isStarting
-                ? 'Starting...'
-                : 'Runtime Offline'}
-            </p>
-            <p className="text-[10px] font-medium text-[var(--accent-brand)]">
-              {isRunning
-                ? `${runtimeStatus?.loadedPlugins ?? 0} plugins`
-                : isStarting
-                ? `${Math.round(runtimeBootState.percent)}% · Preparing`
-                : 'Open Extensions'}
-            </p>
-          </div>
+          <span className="hidden sm:inline">{themeLabel}</span>
         </button>
       </div>
     </header>

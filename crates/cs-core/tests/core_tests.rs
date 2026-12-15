@@ -1,7 +1,7 @@
 use cs_core::db::Database;
 use cs_core::downloads::DownloadManager;
 use cs_core::models::{
-    AppSettings, BackupBundle, DetectedPlayer, DownloadTask, Episode, HomePageResponse,
+    ActorProfile, AppSettings, BackupBundle, DetectedPlayer, DownloadTask, Episode, HomePageResponse,
     HomePageSection, InstalledPlugin, LibraryItem, LoadLinksResult, MediaDetails, ProviderInfo,
     RepoPreview, RepositoryConfig, RuntimeStatus, SearchItem, SitePlugin, StorageStats, StreamLink,
     SubtitleTrack, SuggestedRepo, WatchProgress,
@@ -189,6 +189,13 @@ fn test_models_camel_case_serialization() {
         duration_minutes: Some(45),
         tags: vec!["Sci-Fi".into()],
         actors: vec!["Actor".into()],
+        actor_profiles: vec![ActorProfile {
+            name: "Actor".into(),
+            image_url: None,
+            role: Some("Main".into()),
+        }],
+        content_rating: Some("PG-13".into()),
+        external_ids: std::collections::HashMap::new(),
         recommendations: vec![search_item],
         episodes: vec![Episode {
             name: "Pilot".into(),
@@ -657,7 +664,8 @@ fn test_app_settings_backward_compatible_deserialization_and_new_models() {
     assert!(!parsed.auto_update_plugins);
 
     // Newly added fields must fall back to defaults
-    assert_eq!(parsed.theme, "serivia");
+    assert_eq!(parsed.theme, "system");
+    assert_eq!(parsed.sidebar_mode, "expanded");
     assert_eq!(parsed.startup_tab, "home");
     assert_eq!(parsed.preferred_languages, vec!["en".to_string()]);
     assert!(!parsed.confirm_on_exit);
@@ -700,7 +708,8 @@ fn test_app_settings_backward_compatible_deserialization_and_new_models() {
 
     // Serialization uses exact camelCase keys
     let serialized = serde_json::to_value(AppSettings::default()).unwrap();
-    assert_eq!(serialized["theme"], "serivia");
+    assert_eq!(serialized["theme"], "system");
+    assert_eq!(serialized["sidebarMode"], "expanded");
     assert_eq!(serialized["startupTab"], "home");
     assert_eq!(serialized["showContinueWatchingInSidebar"], true);
     assert_eq!(serialized["jvmMaxHeapMb"], 512);

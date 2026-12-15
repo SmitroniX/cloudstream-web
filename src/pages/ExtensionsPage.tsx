@@ -17,7 +17,9 @@ import {
   Power,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
+  Settings2,
   Terminal,
   Trash2,
   X,
@@ -27,6 +29,8 @@ import { ProxiedImage } from '../components/ProxiedImage';
 import { useApp } from '../context/AppContext';
 import type {
   InstalledPlugin,
+  PluginSettingEntry,
+  PluginSettings,
   RepoPreview,
   RepositoryConfig,
   SitePlugin,
@@ -39,7 +43,11 @@ const MIRAHEZE_WIKI_URL = 'https://cloudstream.miraheze.org/wiki/List_of_extensi
 export function ExtensionsPage() {
   const {
     runtimeStatus,
+    providers,
+    activeProvider,
+    setActiveProvider,
     refreshRuntimeAndProviders,
+    triggerRefreshHome,
     pendingRepoPreviewUrl,
     setPendingRepoPreviewUrl,
     notify,
@@ -72,6 +80,17 @@ export function ExtensionsPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [langFilter, setLangFilter] = useState('All');
   const [tvTypeFilter, setTvTypeFilter] = useState('All');
+
+  // Dynamic Plugin Settings Modal state
+  const [settingsPlugin, setSettingsPlugin] = useState<InstalledPlugin | null>(null);
+  const [pluginSettings, setPluginSettings] = useState<PluginSettings | null>(null);
+  const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [domainDraft, setDomainDraft] = useState<Record<string, string>>({});
+  const [entriesDraft, setEntriesDraft] = useState<PluginSettingEntry[]>([]);
+  const [newPrefKey, setNewPrefKey] = useState('');
+  const [newPrefVal, setNewPrefVal] = useState('');
 
   const fetchAllReposPlugins = useCallback(async (repoList: RepositoryConfig[]) => {
     const enabledRepos = repoList.filter((r) => r.enabled);
@@ -124,6 +143,84 @@ export function ExtensionsPage() {
       // ignore
     }
   }, []);
+
+  const syncProvidersAfterChange = useCallback(
+    async (prevProviderNames: Set<string>, autoSelectNew: boolean) => {
+      await Promise.all([loadData(), refreshRuntimeAndProviders(), loadLogs()]);
+      if (autoSelectNew) {
+        try {
+          const updated = await api.listProviders();
+          const newlyAdded = updated.find((p) => !prevProviderNames.has(p.name));
+          if (newlyAdded) {
+            setActiveProvider(newlyAdded.name);
+          } else if (!activeProvider && updated[0]) {
+            setActiveProvider(updated[0].name);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      triggerRefreshHome();
+    },
+    [
+      activeProvider,
+      loadData,
+      loadLogs,
+      refreshRuntimeAndProviders,
+      setActiveProvider,
+      triggerRefreshHome,
+    ],
+  );
+
+  const openPluginSettings = async (plugin: InstalledPlugin) => {
+    setSettingsPlugin(plugin);
+    setPluginSettings(null);
+    setSettingsError(null);
+    setSettingsLoading(true);
+    setNewPrefKey('');
+    setNewPrefVal('');
+    try {
+      const data = await api.getPluginSettings(plugin.internalName);
+      setPluginSettings(data);
+      const domains: Record<string, string> = {};
+      for (const p of data.providers) {
+        domains[p.name] = p.mainUrl;
+      }
+      setDomainDraft(domains);
+      setEntriesDraft(data.entries);
+    } catch (err) {
+      setSettingsError(extractErrorMessage(err));
+    } finally {
+      setSettingsLoading(false);
+    }
+  };
+
+  const handleSavePluginSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settingsPlugin) return;
+    setSettingsSaving(true);
+    try {
+      const entriesRecord: Record<string, string> = {};
+      for (const entry of entriesDraft) {
+        const k = entry.key.trim();
+        if (k) entriesRecord[k] = entry.value;
+      }
+      const saved = await api.savePluginSettings(
+        settingsPlugin.internalName,
+        domainDraft,
+        entriesRecord,
+      );
+      setPluginSettings(saved);
+      await refreshRuntimeAndProviders();
+      triggerRefreshHome();
+      notify(`Saved settings for ${settingsPlugin.name}`, 'success');
+      setSettingsPlugin(null);
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    } finally {
+      setSettingsSaving(false);
+    }
+  };
 
   useEffect(() => {
     loadData();
@@ -237,10 +334,11 @@ export function ExtensionsPage() {
         filters: [{ name: 'CloudStream Extension', extensions: ['cs3', 'jar'] }],
       });
       if (!selected || Array.isArray(selected)) return;
+      const prevNames = new Set(providers.map((p) => p.name));
       setBusyPluginId('local-import');
       const plugin = await api.importLocalCs3(selected);
-      notify(`Imported ${plugin.name}`, 'success');
-      await Promise.all([loadData(), refreshRuntimeAndProviders(), loadLogs()]);
+      notify(`Imported ${plugin.name} — ready on Home`, 'success');
+      await syncProvidersAfterChange(prevNames, true);
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     } finally {
@@ -249,14 +347,15 @@ export function ExtensionsPage() {
   };
 
   const handleInstallOrUpdate = async (plugin: SitePlugin) => {
+    const prevNames = new Set(providers.map((p) => p.name));
     setBusyPluginId(plugin.internalName);
     try {
       const installedPlugin = await api.installPlugin(plugin);
-      notify(`Installed ${installedPlugin.name} (v${installedPlugin.version})`, 'success');
+      notify(`Installed ${installedPlugin.name} (v${installedPlugin.version}) — ready on Home`, 'success');
       setUpdates((prev) =>
         prev.filter((u) => u.internalName !== plugin.internalName),
       );
-      await Promise.all([loadData(), refreshRuntimeAndProviders(), loadLogs()]);
+      await syncProvidersAfterChange(prevNames, true);
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     } finally {
@@ -265,10 +364,11 @@ export function ExtensionsPage() {
   };
 
   const handleTogglePlugin = async (plugin: InstalledPlugin) => {
+    const prevNames = new Set(providers.map((p) => p.name));
     setBusyPluginId(plugin.internalName);
     try {
       await api.togglePlugin(plugin.internalName, !plugin.enabled);
-      await Promise.all([loadData(), refreshRuntimeAndProviders(), loadLogs()]);
+      await syncProvidersAfterChange(prevNames, !plugin.enabled);
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     } finally {
@@ -277,11 +377,12 @@ export function ExtensionsPage() {
   };
 
   const handleUninstallPlugin = async (plugin: InstalledPlugin) => {
+    const prevNames = new Set(providers.map((p) => p.name));
     setBusyPluginId(plugin.internalName);
     try {
       await api.uninstallPlugin(plugin.internalName);
       notify(`Uninstalled ${plugin.name}`, 'info');
-      await Promise.all([loadData(), refreshRuntimeAndProviders(), loadLogs()]);
+      await syncProvidersAfterChange(prevNames, false);
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     } finally {
@@ -838,6 +939,16 @@ export function ExtensionsPage() {
                     <button
                       type="button"
                       disabled={busy}
+                      onClick={() => openPluginSettings(plugin)}
+                      title="Extension Settings (Domain & Preferences)"
+                      className="rounded-full p-2 text-[var(--text-secondary)] hover:bg-[var(--bg-control)] hover:text-white"
+                    >
+                      <Settings2 className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={busy}
                       onClick={() => handleUninstallPlugin(plugin)}
                       title="Uninstall"
                       className="rounded-full p-2 text-[var(--text-secondary)] hover:bg-red-500/10 hover:text-red-400"
@@ -878,7 +989,7 @@ export function ExtensionsPage() {
               className="h-9 rounded-full bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
             >
               {availableLanguages.map((l) => (
-                <option key={l} value={l} className="bg-[#181C22]">
+                <option key={l} value={l} className="bg-[var(--bg-stage)] text-[var(--text-primary)]">
                   Lang: {l}
                 </option>
               ))}
@@ -891,8 +1002,13 @@ export function ExtensionsPage() {
               className="h-9 rounded-full bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
             >
               {availableTvTypes.map((t) => (
-                <option key={t} value={t} className="bg-[#181C22]">
-                  Type: {t}
+                <option key={t} value={t} className="bg-[var(--bg-stage)] text-[var(--text-primary)]">
+                  Type:{' '}
+                  {t === 'AsianDrama'
+                    ? 'Asian Dramas'
+                    : t === 'Cartoon'
+                    ? 'Cartoons'
+                    : t}
                 </option>
               ))}
             </select>
@@ -1132,6 +1248,213 @@ export function ExtensionsPage() {
                 </div>
               ) : null}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dynamic Extension Settings Modal */}
+      {settingsPlugin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-[var(--bg-sidebar)] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/[0.06] px-6 py-4">
+              <div className="min-w-0 flex items-center gap-2.5">
+                <Settings2 className="h-4 w-4 text-[var(--accent-brand)]" />
+                <div>
+                  <h2 className="truncate text-sm font-bold text-white">
+                    {settingsPlugin.name} Settings
+                  </h2>
+                  <p className="truncate text-[11px] text-[var(--text-secondary)]">
+                    Provider domains & dynamic CloudStream extension preferences
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettingsPlugin(null)}
+                className="rounded-full p-1.5 text-[var(--text-secondary)] hover:bg-white/[0.08] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSavePluginSettings}
+              className="flex-1 space-y-5 overflow-y-auto p-6"
+            >
+              {settingsLoading ? (
+                <div className="flex flex-col items-center justify-center py-12 text-[var(--text-secondary)]">
+                  <Loader2 className="mb-3 h-6 w-6 animate-spin text-[var(--accent-brand)]" />
+                  <p className="text-xs">Loading extension configuration...</p>
+                </div>
+              ) : settingsError ? (
+                <div className="rounded-2xl border border-red-500/25 bg-red-500/10 p-4 text-xs text-red-300">
+                  {settingsError}
+                </div>
+              ) : pluginSettings ? (
+                <>
+                  {/* Provider Domain Overrides */}
+                  <div className="space-y-3">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      Provider Domains ({pluginSettings.providers.length})
+                    </h3>
+                    {pluginSettings.providers.length === 0 ? (
+                      <p className="rounded-xl bg-[var(--bg-stage)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+                        No active providers registered for this extension yet. Enable the extension first.
+                      </p>
+                    ) : (
+                      pluginSettings.providers.map((prov) => (
+                        <div
+                          key={prov.name}
+                          className="space-y-1.5 rounded-2xl bg-[var(--bg-stage)] p-3.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-white">
+                              {prov.name}
+                            </span>
+                            {domainDraft[prov.name] !== prov.defaultMainUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDomainDraft((prev) => ({
+                                    ...prev,
+                                    [prov.name]: prov.defaultMainUrl,
+                                  }))
+                                }
+                                className="text-[11px] font-medium text-[var(--accent-brand)] hover:underline"
+                              >
+                                Reset to default
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="url"
+                            value={domainDraft[prov.name] ?? prov.mainUrl}
+                            onChange={(e) =>
+                              setDomainDraft((prev) => ({
+                                ...prev,
+                                [prov.name]: e.target.value,
+                              }))
+                            }
+                            placeholder={prov.defaultMainUrl}
+                            className="h-9 w-full rounded-xl bg-[var(--bg-control)] px-3 font-mono text-xs text-white focus:outline-none"
+                          />
+                          <p className="truncate text-[10px] text-[var(--text-muted)]">
+                            Default: {prov.defaultMainUrl}
+                          </p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {/* Dynamic Plugin Key/Value Preferences */}
+                  <div className="space-y-3">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      Dynamic Extension Preferences ({entriesDraft.length})
+                    </h3>
+
+                    {entriesDraft.map((entry, idx) => (
+                      <div
+                        key={`${entry.key}-${idx}`}
+                        className="flex items-center gap-2 rounded-xl bg-[var(--bg-stage)] p-2.5"
+                      >
+                        <input
+                          type="text"
+                          readOnly
+                          value={entry.key}
+                          className="h-8 w-40 shrink-0 rounded-lg bg-[var(--bg-control)] px-2.5 font-mono text-[11px] text-[var(--text-secondary)] focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={entry.value}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setEntriesDraft((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, value: val } : item,
+                              ),
+                            );
+                          }}
+                          className="h-8 min-w-0 flex-1 rounded-lg bg-[var(--bg-control)] px-2.5 text-xs text-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEntriesDraft((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          title="Remove key"
+                          className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-red-500/10 hover:text-red-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+
+                    {/* Add new key/value entry */}
+                    <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-dashed border-white/10 p-3">
+                      <input
+                        type="text"
+                        value={newPrefKey}
+                        onChange={(e) => setNewPrefKey(e.target.value)}
+                        placeholder="Preference key..."
+                        className="h-8 w-40 rounded-lg bg-[var(--bg-control)] px-2.5 font-mono text-xs text-white placeholder:text-[var(--text-muted)] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={newPrefVal}
+                        onChange={(e) => setNewPrefVal(e.target.value)}
+                        placeholder="Value..."
+                        className="h-8 min-w-[140px] flex-1 rounded-lg bg-[var(--bg-control)] px-2.5 text-xs text-white placeholder:text-[var(--text-muted)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={!newPrefKey.trim()}
+                        onClick={() => {
+                          const k = newPrefKey.trim();
+                          if (!k) return;
+                          setEntriesDraft((prev) => {
+                            const existingIdx = prev.findIndex((x) => x.key === k);
+                            if (existingIdx >= 0) {
+                              return prev.map((x, i) =>
+                                i === existingIdx ? { ...x, value: newPrefVal } : x,
+                              );
+                            }
+                            return [...prev, { key: k, value: newPrefVal }];
+                          });
+                          setNewPrefKey('');
+                          setNewPrefVal('');
+                        }}
+                        className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--bg-control)] px-3 text-xs font-medium text-white hover:bg-[var(--bg-control-hover)] disabled:opacity-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-2 border-t border-white/[0.06] pt-4">
+                    <button
+                      type="button"
+                      onClick={() => setSettingsPlugin(null)}
+                      className="rounded-full bg-[var(--bg-control)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={settingsSaving}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-brand)] px-5 py-2 text-xs font-semibold text-[#14171C] hover:bg-[var(--accent-brand-hover)] disabled:opacity-50"
+                    >
+                      {settingsSaving ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      Save & Apply
+                    </button>
+                  </div>
+                </>
+              ) : null}
+            </form>
           </div>
         </div>
       )}

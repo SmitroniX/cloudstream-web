@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use cs_core::models::{
-    AppSettings, HomePageResponse, LoadLinksResult, MediaDetails, ProviderInfo, RuntimeStatus,
-    SearchItem,
+    AppSettings, HomePageResponse, LoadLinksResult, MediaDetails, PluginSettings, ProviderInfo,
+    RuntimeStatus, SearchItem,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -367,6 +367,33 @@ impl SidecarBridge {
             json!({
                 "apiName": api_name,
                 "data": data,
+            }),
+        )
+        .await
+    }
+
+    pub async fn get_plugin_settings(&self, plugin_id: &str) -> Result<PluginSettings> {
+        self.call(
+            "getPluginSettings",
+            json!({
+                "pluginId": plugin_id,
+            }),
+        )
+        .await
+    }
+
+    pub async fn save_plugin_settings(
+        &self,
+        plugin_id: &str,
+        domain_overrides: std::collections::HashMap<String, String>,
+        entries: std::collections::HashMap<String, String>,
+    ) -> Result<PluginSettings> {
+        self.call(
+            "savePluginSettings",
+            json!({
+                "pluginId": plugin_id,
+                "domainOverrides": domain_overrides,
+                "entries": entries,
             }),
         )
         .await

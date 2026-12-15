@@ -88,6 +88,31 @@ export interface Episode {
   airDate?: string | null;
 }
 
+export interface ActorProfile {
+  name: string;
+  imageUrl?: string | null;
+  role?: string | null;
+}
+
+export interface PluginProviderDomain {
+  name: string;
+  mainUrl: string;
+  defaultMainUrl: string;
+  lang: string;
+}
+
+export interface PluginSettingEntry {
+  key: string;
+  value: string;
+}
+
+export interface PluginSettings {
+  pluginId: string;
+  hasCustomSettings: boolean;
+  providers: PluginProviderDomain[];
+  entries: PluginSettingEntry[];
+}
+
 export interface MediaDetails {
   name: string;
   url: string;
@@ -101,6 +126,9 @@ export interface MediaDetails {
   durationMinutes?: number | null;
   tags: string[];
   actors: string[];
+  actorProfiles?: ActorProfile[];
+  contentRating?: string | null;
+  externalIds?: Record<string, string>;
   recommendations: SearchItem[];
   episodes: Episode[];
   movieData?: string | null;
@@ -132,6 +160,7 @@ export interface LoadLinksResult {
 }
 
 export type LibraryStatus =
+  | 'favorite'
   | 'watching'
   | 'plan_to_watch'
   | 'completed'
@@ -185,7 +214,8 @@ export interface DownloadTask {
   createdAt: number;
 }
 
-export type ThemeName = 'serivia' | 'amoled' | 'slate';
+export type ThemeName = 'system' | 'light' | 'dark' | 'serivia' | 'amoled' | 'slate';
+export type SidebarMode = 'expanded' | 'compact' | 'hidden';
 export type StartupTab = 'home' | 'search' | 'library';
 export type PlayerMode = 'builtin' | 'mpv' | 'vlc' | 'custom';
 export type ResizeMode = 'contain' | 'cover' | 'fill';
@@ -231,6 +261,7 @@ export interface AppSettings {
   showQualityBadges: boolean;
   heroAutoRotateSecs: number;
   compactSidebar: boolean;
+  sidebarMode: SidebarMode;
   enableNsfw: boolean;
 
   autoUpdatePlugins: boolean;
@@ -253,7 +284,7 @@ export interface AppSettings {
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  theme: 'serivia',
+  theme: 'system',
   startupTab: 'home',
   preferredLanguage: 'en',
   preferredLanguages: ['en'],
@@ -288,6 +319,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showQualityBadges: true,
   heroAutoRotateSecs: 8,
   compactSidebar: false,
+  sidebarMode: 'expanded',
   enableNsfw: false,
 
   autoUpdatePlugins: true,

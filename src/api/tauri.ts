@@ -10,6 +10,7 @@ import {
   type LibraryItem,
   type LoadLinksResult,
   type MediaDetails,
+  type PluginSettings,
   type ProviderInfo,
   type RepoPreview,
   type RepositoryConfig,
@@ -158,6 +159,25 @@ export async function checkPluginUpdates(): Promise<SitePlugin[]> {
   return call<SitePlugin[]>('check_plugin_updates');
 }
 
+export async function getPluginSettings(pluginId: string): Promise<PluginSettings> {
+  if (!isTauriEnv()) {
+    return { pluginId, hasCustomSettings: false, providers: [], entries: [] };
+  }
+  return call<PluginSettings>('get_plugin_settings', { pluginId });
+}
+
+export async function savePluginSettings(
+  pluginId: string,
+  domainOverrides: Record<string, string>,
+  entries: Record<string, string>,
+): Promise<PluginSettings> {
+  return call<PluginSettings>('save_plugin_settings', {
+    pluginId,
+    domainOverrides,
+    entries,
+  });
+}
+
 // Provider content commands
 export async function listProviders(): Promise<ProviderInfo[]> {
   if (!isTauriEnv()) return [];
@@ -211,6 +231,21 @@ export async function createStreamSession(
 ): Promise<string> {
   if (!isTauriEnv()) return url;
   return call<string>('create_stream_session', {
+    url,
+    referer: referer ?? null,
+    headers: headers ?? null,
+    linkType: linkType ?? null,
+  });
+}
+
+export async function getCastStreamUrl(
+  url: string,
+  referer?: string | null,
+  headers?: Record<string, string> | null,
+  linkType?: string | null,
+): Promise<string> {
+  if (!isTauriEnv()) return url;
+  return call<string>('get_cast_stream_url', {
     url,
     referer: referer ?? null,
     headers: headers ?? null,

@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use cs_core::models::{
     AppSettings, BackupBundle, DetectedPlayer, DownloadTask, HomePageResponse, InstalledPlugin,
-    LibraryItem, LoadLinksResult, MediaDetails, ProviderInfo, RepoPreview, RepositoryConfig,
-    RuntimeStatus, SearchItem, SitePlugin, StorageStats, SuggestedRepo, WatchProgress,
+    LibraryItem, LoadLinksResult, MediaDetails, PluginSettings, ProviderInfo, RepoPreview,
+    RepositoryConfig, RuntimeStatus, SearchItem, SitePlugin, StorageStats, SuggestedRepo,
+    WatchProgress,
 };
 use cs_core::repo::RepoManager;
 use tauri::{AppHandle, Emitter, State};
@@ -127,6 +128,7 @@ pub async fn list_installed_plugins(
 
 #[tauri::command]
 pub async fn install_plugin(
+    app: AppHandle,
     state: State<'_, AppState>,
     plugin: SitePlugin,
 ) -> Result<InstalledPlugin, String> {
@@ -142,16 +144,17 @@ pub async fn install_plugin(
         .map_err(err_str)?;
 
     if installed.enabled {
+        if state.bridge.read().await.is_none() {
+            state
+                .start_or_restart_bridge(Some(&app))
+                .await
+                .map_err(err_str)?;
+        }
         if let Some(bridge) = state.bridge.read().await.as_ref() {
-            if let Err(err) = bridge
+            bridge
                 .load_plugin(&installed.internal_name, Path::new(&installed.file_path))
                 .await
-            {
-                warn!(
-                    "Plugin '{}' installed on disk but failed to load into JVM runtime: {err}",
-                    installed.internal_name
-                );
-            }
+                .map_err(err_str)?;
         }
     }
 
@@ -162,6 +165,7 @@ pub async fn install_plugin(
 
 #[tauri::command]
 pub async fn import_local_cs3(
+    app: AppHandle,
     state: State<'_, AppState>,
     file_path: String,
 ) -> Result<InstalledPlugin, String> {
@@ -175,6 +179,12 @@ pub async fn import_local_cs3(
         .map_err(err_str)?;
 
     if installed.enabled {
+        if state.bridge.read().await.is_none() {
+            state
+                .start_or_restart_bridge(Some(&app))
+                .await
+                .map_err(err_str)?;
+        }
         if let Some(bridge) = state.bridge.read().await.as_ref() {
             bridge
                 .load_plugin(&installed.internal_name, Path::new(&installed.file_path))
@@ -280,6 +290,32 @@ pub async fn check_plugin_updates(state: State<'_, AppState>) -> Result<Vec<Site
     }
 
     Ok(updates)
+}
+
+#[tauri::command]
+pub async fn get_plugin_settings(
+    state: State<'_, AppState>,
+    plugin_id: String,
+) -> Result<PluginSettings, String> {
+    let bridge = state.require_bridge().await?;
+    bridge.get_plugin_settings(&plugin_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn save_plugin_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    plugin_id: String,
+    domain_overrides: HashMap<String, String>,
+    entries: HashMap<String, String>,
+) -> Result<PluginSettings, String> {
+    let bridge = state.require_bridge().await?;
+    let updated = bridge
+        .save_plugin_settings(&plugin_id, domain_overrides, entries)
+        .await
+        .map_err(err_str)?;
+    let _ = app.emit("plugins-loaded", bridge.list_providers().await.unwrap_or_default());
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -397,6 +433,26 @@ pub async fn create_stream_session(
         headers.unwrap_or_default(),
         link_type.as_deref(),
     ))
+}
+
+#[tauri::command]
+pub async fn get_cast_stream_url(
+    state: State<'_, AppState>,
+    url: String,
+    referer: Option<String>,
+    headers: Option<HashMap<String, String>>,
+    link_type: Option<String>,
+) -> Result<String, String> {
+    state
+        .proxy
+        .register_cast_stream(
+            url,
+            referer,
+            headers.unwrap_or_default(),
+            link_type.as_deref(),
+        )
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]

@@ -33,11 +33,13 @@ export function Sidebar() {
     setActiveTab,
     selectedMedia,
     settings,
+    sidebarMode,
     watchHistory,
     openResumeModal,
   } = useApp();
 
-  const compact = settings.compactSidebar;
+  if (sidebarMode === 'hidden') return null;
+  const compact = sidebarMode === 'compact';
   const showContinue = settings.showContinueWatchingInSidebar && !compact;
 
   const handleNav = (id: NavTab) => {
@@ -177,7 +179,7 @@ export function Sidebar() {
                     type="button"
                     onClick={() => openResumeModal(wp)}
                     title={`Resume ${wp.title}${wp.episodeName ? ` · ${wp.episodeName}` : ''}`}
-                    className="group relative block aspect-video w-full overflow-hidden rounded-2xl bg-[var(--bg-control)] text-left shadow-md ring-1 ring-white/[0.07] transition-transform duration-200 hover:scale-[1.015] hover:ring-white/25"
+                    className="keep-dark-overlay group relative block aspect-video w-full overflow-hidden rounded-2xl bg-[var(--bg-control)] text-left shadow-md ring-1 ring-white/[0.07] transition-transform duration-200 hover:scale-[1.015] hover:ring-white/25"
                   >
                     <ProxiedImage
                       src={wp.posterUrl}

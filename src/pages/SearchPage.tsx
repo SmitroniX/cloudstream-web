@@ -6,7 +6,63 @@ import { useApp } from '../context/AppContext';
 import type { SearchItem } from '../types/cloudstream';
 import { extractErrorMessage } from '../utils/format';
 
-const MEDIA_TYPES = ['All', 'Movie', 'TvSeries', 'Anime', 'Live'] as const;
+const MEDIA_TYPES = [
+  { id: 'All', label: 'All' },
+  { id: 'Movie', label: 'Movies' },
+  { id: 'TvSeries', label: 'TV Series' },
+  { id: 'Anime', label: 'Anime' },
+  { id: 'AsianDrama', label: 'Asian Dramas' },
+  { id: 'Cartoon', label: 'Cartoons' },
+  { id: 'Live', label: 'Live' },
+  { id: 'Others', label: 'Others' },
+] as const;
+
+type MediaTypeFilter = (typeof MEDIA_TYPES)[number]['id'];
+
+function matchesMediaType(tvType: string, filter: MediaTypeFilter): boolean {
+  if (filter === 'All') return true;
+  const n = tvType.toLowerCase();
+  const isAsianDrama =
+    n.includes('asian') ||
+    n.includes('drama') ||
+    n.includes('kdrama') ||
+    n.includes('cdrama') ||
+    n.includes('jdrama');
+  const isCartoon =
+    n.includes('cartoon') || n.includes('animation') || n.includes('toons');
+  const isAnime = !isCartoon && (n.includes('anime') || n.includes('ova'));
+  const isLive = n.includes('live') || n.includes('iptv') || n.includes('channel');
+  const isMovie = n.includes('movie');
+  const isTvSeries =
+    !isAsianDrama && (n.includes('tv') || n.includes('series'));
+
+  switch (filter) {
+    case 'Movie':
+      return isMovie;
+    case 'TvSeries':
+      return isTvSeries;
+    case 'Anime':
+      return isAnime;
+    case 'AsianDrama':
+      return isAsianDrama;
+    case 'Cartoon':
+      return isCartoon;
+    case 'Live':
+      return isLive;
+    case 'Others':
+      return (
+        n.includes('other') ||
+        n.includes('documentary') ||
+        n.includes('audiobook') ||
+        n.includes('podcast') ||
+        n.includes('torrent') ||
+        n.includes('music') ||
+        n.includes('nsfw') ||
+        n.includes('custom') ||
+        (!isMovie && !isTvSeries && !isAnime && !isAsianDrama && !isCartoon && !isLive)
+      );
+  }
+}
 
 export function SearchPage() {
   const {
@@ -20,7 +76,7 @@ export function SearchPage() {
 
   const [query, setQuery] = useState(globalSearchQuery);
   const [scope, setScope] = useState<'active' | 'all'>('active');
-  const [selectedType, setSelectedType] = useState<string>('All');
+  const [selectedType, setSelectedType] = useState<MediaTypeFilter>('All');
   const [selectedProviderFilter, setSelectedProviderFilter] = useState<string>('All');
   const [results, setResults] = useState<SearchItem[]>([]);
   const [page, setPage] = useState(1);
@@ -77,19 +133,8 @@ export function SearchPage() {
 
   const filteredResults = useMemo(() => {
     return results.filter((item) => {
-      if (selectedType !== 'All') {
-        const normalized = item.tvType.toLowerCase();
-        if (selectedType === 'Movie' && !normalized.includes('movie')) return false;
-        if (
-          selectedType === 'TvSeries' &&
-          !normalized.includes('tv') &&
-          !normalized.includes('series') &&
-          !normalized.includes('drama')
-        ) {
-          return false;
-        }
-        if (selectedType === 'Anime' && !normalized.includes('anime')) return false;
-        if (selectedType === 'Live' && !normalized.includes('live')) return false;
+      if (!matchesMediaType(item.tvType, selectedType)) {
+        return false;
       }
       if (
         selectedProviderFilter !== 'All' &&
@@ -170,16 +215,16 @@ export function SearchPage() {
         <div className="flex flex-wrap items-center gap-2">
           {MEDIA_TYPES.map((type) => (
             <button
-              key={type}
+              key={type.id}
               type="button"
-              onClick={() => setSelectedType(type)}
+              onClick={() => setSelectedType(type.id)}
               className={`rounded-full px-3.5 py-1.5 text-xs transition-colors ${
-                selectedType === type
+                selectedType === type.id
                   ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)]'
                   : 'bg-[var(--bg-control)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
               }`}
             >
-              {type}
+              {type.label}
             </button>
           ))}
 

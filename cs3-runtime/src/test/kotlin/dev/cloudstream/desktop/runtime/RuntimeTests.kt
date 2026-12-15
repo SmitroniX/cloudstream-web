@@ -6,6 +6,11 @@ import android.text.Html
 import android.util.Base64
 import android.util.Log
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.lagradost.cloudstream3.Actor
+import com.lagradost.cloudstream3.ActorData
+import com.lagradost.cloudstream3.ActorRole
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MovieLoadResponse
 import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.amapIndexed
 import com.lagradost.cloudstream3.app
@@ -685,5 +690,54 @@ class RuntimeTests {
                 }
             }
         }
+    }
+
+    @Test
+    fun testPluginSettingsPersistenceAndActorProfiles() = runBlocking {
+        val tempRoot = Files.createTempDirectory("cs3-settings-test")
+        val dataDir = tempRoot.resolve("data")
+        val cacheDir = tempRoot.resolve("cache")
+
+        val api = object : MainAPI() {
+            override var name = "SettingsTestAPI"
+            override var mainUrl = "https://initial.example"
+            override var lang = "en"
+        }
+        val details = MovieLoadResponse(
+            name = "Test Film",
+            url = "https://initial.example/m/1",
+            apiName = "SettingsTestAPI",
+            dataUrl = "https://initial.example/play/1",
+            actors = listOf(
+                ActorData(Actor("Jane Doe", "https://img.example/jane.jpg"), ActorRole.Main, "Hero")
+            ),
+            contentRating = "PG-13"
+        ).apply {
+            syncData["imdb"] = "tt1234567"
+        }.toMediaDetails("SettingsTestAPI")
+
+        assertEquals(listOf("Jane Doe"), details.actors)
+        assertEquals(1, details.actorProfiles.size)
+        assertEquals("https://img.example/jane.jpg", details.actorProfiles[0].imageUrl)
+        assertEquals("Hero", details.actorProfiles[0].role)
+        assertEquals("PG-13", details.contentRating)
+        assertEquals("tt1234567", details.externalIds["imdb"])
+
+        val loader = Cs3Loader(dataDir, cacheDir)
+        val saved = loader.savePluginSettings(
+            "test-plugin",
+            mapOf("SettingsTestAPI" to "https://override.example"),
+            mapOf("apiKey" to "secret-123")
+        )
+        assertEquals(1, saved.entries.size)
+        assertEquals("apiKey", saved.entries[0].key)
+        assertEquals("secret-123", saved.entries[0].value)
+
+        // Ensure saved domain override applies on fresh loader
+        val loader2 = Cs3Loader(dataDir, cacheDir)
+        val loaded = loader2.getPluginSettings("test-plugin")
+        assertEquals(1, loaded.entries.size)
+        assertEquals("secret-123", loaded.entries[0].value)
+        assertEquals("SettingsTestAPI", api.name)
     }
 }

@@ -42,6 +42,7 @@ export function qualityLabel(quality?: number | null): string {
 }
 
 export const LIBRARY_STATUS_LABELS: Record<LibraryStatus, string> = {
+  favorite: 'Favorites',
   watching: 'Watching',
   plan_to_watch: 'Plan to Watch',
   completed: 'Completed',

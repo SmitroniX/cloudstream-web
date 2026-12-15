@@ -10,6 +10,7 @@ import {
   Puzzle,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Star,
 } from 'lucide-react';
 import * as api from '../api/tauri';
@@ -18,6 +19,7 @@ import { ProxiedImage } from '../components/ProxiedImage';
 import { useApp } from '../context/AppContext';
 import type { HomePageSection, SearchItem } from '../types/cloudstream';
 import { extractErrorMessage } from '../utils/format';
+import { buildPersonalizedRecommendations } from '../utils/recommendations';
 
 function sectionPriority(name: string): number {
   const n = name.trim().toLowerCase();
@@ -45,6 +47,7 @@ export function HomePage() {
     runtimeBootState,
     settings,
     library,
+    watchHistory,
     toggleLibraryBookmark,
     openMediaDetails,
     openResumeModal,
@@ -66,8 +69,8 @@ export function HomePage() {
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [refreshingManual, setRefreshingManual] = useState(false);
   const [retryingStartup, setRetryingStartup] = useState(false);
-
-  const categoryScrollRef = useRef<HTMLDivElement>(null);
+  const [providerRecs, setProviderRecs] = useState<SearchItem[]>([]);
+  const recCacheRef = useRef<Map<string, SearchItem[]>>(new Map());
 
   const loadHomePage = useCallback(
     async (providerName: string, pageNum: number, append: boolean) => {
@@ -116,8 +119,78 @@ export function HomePage() {
   useEffect(() => {
     setSelectedCategory('All');
     setHeroIndex(0);
+    setHeroHovered(false);
     loadHomePage(activeProvider, 1, false);
   }, [activeProvider, homeRefreshNonce, loadHomePage]);
+
+  // Fetch provider recommendations from recent watched or favorited titles
+  useEffect(() => {
+    if (!activeProvider) {
+      setProviderRecs([]);
+      return;
+    }
+    const seeds: Array<{ apiName: string; url: string }> = [];
+    const seenSeed = new Set<string>();
+    for (const wp of watchHistory) {
+      if (wp.apiName === activeProvider && !seenSeed.has(wp.mediaUrl)) {
+        seenSeed.add(wp.mediaUrl);
+        seeds.push({ apiName: wp.apiName, url: wp.mediaUrl });
+      }
+      if (seeds.length >= 2) break;
+    }
+    if (seeds.length < 2) {
+      for (const lib of library) {
+        if (lib.apiName === activeProvider && !seenSeed.has(lib.url)) {
+          seenSeed.add(lib.url);
+          seeds.push({ apiName: lib.apiName, url: lib.url });
+        }
+        if (seeds.length >= 2) break;
+      }
+    }
+    if (seeds.length === 0) {
+      setProviderRecs([]);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      const collected: SearchItem[] = [];
+      for (const seed of seeds) {
+        const key = `${seed.apiName}::${seed.url}`;
+        const cached = recCacheRef.current.get(key);
+        if (cached) {
+          collected.push(...cached);
+          continue;
+        }
+        try {
+          const details = await api.getMediaDetails(seed.apiName, seed.url);
+          recCacheRef.current.set(key, details.recommendations);
+          collected.push(...details.recommendations);
+        } catch {
+          recCacheRef.current.set(key, []);
+        }
+      }
+      if (!cancelled) {
+        setProviderRecs(collected);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProvider, watchHistory, library]);
+
+  const recommendedItems = useMemo(
+    () =>
+      buildPersonalizedRecommendations({
+        sections,
+        library,
+        watchHistory,
+        providerRecommendations: providerRecs,
+        limit: 14,
+      }),
+    [sections, library, watchHistory, providerRecs],
+  );
 
   const heroSlides = useMemo(() => {
     const seen = new Set<string>();
@@ -143,11 +216,21 @@ export function HomePage() {
   useEffect(() => {
     const secs = settings.heroAutoRotateSecs;
     if (!secs || secs <= 0 || heroSlides.length <= 1 || heroHovered) return;
-    const id = window.setInterval(() => {
+    const id = window.setTimeout(() => {
       setHeroIndex((idx) => (idx + 1) % heroSlides.length);
     }, secs * 1000);
-    return () => window.clearInterval(id);
-  }, [heroSlides.length, heroHovered, settings.heroAutoRotateSecs]);
+    return () => window.clearTimeout(id);
+  }, [heroIndex, heroSlides.length, heroHovered, settings.heroAutoRotateSecs]);
+
+  const goPrevHero = () => {
+    if (heroSlides.length <= 1) return;
+    setHeroIndex((idx) => (idx - 1 + heroSlides.length) % heroSlides.length);
+  };
+
+  const goNextHero = () => {
+    if (heroSlides.length <= 1) return;
+    setHeroIndex((idx) => (idx + 1) % heroSlides.length);
+  };
 
   const handleManualRefresh = async () => {
     if (refreshingManual) return;
@@ -205,13 +288,6 @@ export function HomePage() {
     } finally {
       setHeroBusy(false);
     }
-  };
-
-  const scrollCategoryBar = (direction: 'left' | 'right') => {
-    const el = categoryScrollRef.current;
-    if (!el) return;
-    const offset = direction === 'left' ? -240 : 240;
-    el.scrollBy({ left: offset, behavior: 'smooth' });
   };
 
   const categories = useMemo(
@@ -399,7 +475,7 @@ export function HomePage() {
 
           <div className="flex items-center gap-3.5">
             {/* Primary Spotlight Card */}
-            <div className="relative h-[300px] sm:h-[330px] lg:h-[360px] min-w-0 flex-1 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-2xl ring-1 ring-white/[0.08]">
+            <div className="keep-dark-overlay relative h-[300px] sm:h-[330px] lg:h-[360px] min-w-0 flex-1 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-2xl ring-1 ring-white/[0.08]">
               <ProxiedImage
                 src={currentHero.posterUrl}
                 referer={
@@ -413,6 +489,36 @@ export function HomePage() {
               {/* Rich readability scrims */}
               <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/35" />
               <div className="absolute inset-0 bg-gradient-to-r from-black/65 via-transparent to-transparent" />
+
+              {/* Left & Right Hero Navigation Arrows */}
+              {heroSlides.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      goPrevHero();
+                    }}
+                    aria-label="Previous slide"
+                    title="Previous slide"
+                    className="absolute left-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/70"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      goNextHero();
+                    }}
+                    aria-label="Next slide"
+                    title="Next slide"
+                    className="absolute right-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/70"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </>
+              )}
 
               {/* Top-left Frosted Metadata Pills */}
               <div className="absolute top-4 left-5 flex flex-wrap items-center gap-2">
@@ -515,7 +621,7 @@ export function HomePage() {
                     setHeroIndex((heroIndex + 1) % heroSlides.length)
                   }
                   title={`Next: ${peekOne.name}`}
-                  className="group relative h-[265px] lg:h-[310px] w-[135px] lg:w-[175px] shrink-0 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-xl ring-1 ring-white/[0.08] transition-all duration-300 hover:scale-[1.02] hover:ring-white/25"
+                  className="keep-dark-overlay group relative h-[265px] lg:h-[310px] w-[135px] lg:w-[175px] shrink-0 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-xl ring-1 ring-white/[0.08] transition-all duration-300 hover:scale-[1.02] hover:ring-white/25"
                 >
                   <ProxiedImage
                     src={peekOne.posterUrl}
@@ -539,7 +645,7 @@ export function HomePage() {
                       setHeroIndex((heroIndex + 2) % heroSlides.length)
                     }
                     title={`Preview: ${peekTwo.name}`}
-                    className="group relative h-[225px] lg:h-[265px] flex-1 min-w-[44px] overflow-hidden rounded-3xl bg-[var(--bg-card)] opacity-65 shadow-lg ring-1 ring-white/[0.06] transition-all duration-300 hover:opacity-95"
+                    className="keep-dark-overlay group relative h-[225px] lg:h-[265px] flex-1 min-w-[44px] overflow-hidden rounded-3xl bg-[var(--bg-card)] opacity-65 shadow-lg ring-1 ring-white/[0.06] transition-all duration-300 hover:opacity-95"
                   >
                     <ProxiedImage
                       src={peekTwo.posterUrl}
@@ -559,12 +665,9 @@ export function HomePage() {
         </section>
       )}
 
-      {/* Category / Section Pill Bar + Scroll & Refresh Controls */}
+      {/* Category / Section Pill Bar + Refresh */}
       <div className="flex items-center gap-3">
-        <div
-          ref={categoryScrollRef}
-          className="no-scrollbar flex flex-1 items-center gap-2 overflow-x-auto py-0.5"
-        >
+        <div className="no-scrollbar flex flex-1 items-center gap-2 overflow-x-auto py-0.5">
           {categories.map((cat) => {
             const active = selectedCategory === cat;
             return (
@@ -584,38 +687,20 @@ export function HomePage() {
           })}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => scrollCategoryBar('left')}
-            title="Scroll categories left"
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollCategoryBar('right')}
-            title="Scroll categories right"
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            disabled={loading || refreshingManual}
-            onClick={handleManualRefresh}
-            title="Refresh home feed"
-            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-3.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${
-                loading || refreshingManual ? 'animate-spin text-[var(--accent-brand)]' : ''
-              }`}
-            />
-            <span className="hidden sm:inline">Refresh</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={loading || refreshingManual}
+          onClick={handleManualRefresh}
+          title="Refresh home feed"
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-3.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white disabled:opacity-50"
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${
+              loading || refreshingManual ? 'animate-spin text-[var(--accent-brand)]' : ''
+            }`}
+          />
+          <span className="hidden sm:inline">Refresh</span>
+        </button>
       </div>
 
       {/* Feed Content */}
@@ -647,46 +732,78 @@ export function HomePage() {
         </div>
       ) : (
         <div className="space-y-8">
-          {visibleSections.map((section) => (
-            <section key={section.name} className="space-y-3.5">
-              {selectedCategory === 'All' && (
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-bold tracking-tight text-white">
-                    {section.name}
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategory(section.name)}
-                    className="text-xs font-medium text-[var(--text-secondary)] hover:text-white"
-                  >
-                    See all ({section.items.length})
-                  </button>
-                </div>
-              )}
+          {visibleSections.map((section, sectionIdx) => (
+            <div key={section.name} className="space-y-8">
+              <section className="space-y-3.5">
+                {selectedCategory === 'All' && (
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-base font-bold tracking-tight text-white">
+                      {section.name}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCategory(section.name)}
+                      className="text-xs font-medium text-[var(--text-secondary)] hover:text-white"
+                    >
+                      See all ({section.items.length})
+                    </button>
+                  </div>
+                )}
 
-              {section.isHorizontal && selectedCategory === 'All' ? (
-                <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
-                  {section.items.map((item, idx) => (
-                    <MediaCard
-                      key={`${item.url}-${idx}`}
-                      item={item}
-                      compact
-                      onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <div className={`grid gap-4 ${gridColsClass}`}>
-                  {section.items.map((item, idx) => (
-                    <MediaCard
-                      key={`${item.url}-${idx}`}
-                      item={item}
-                      onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
+                {section.isHorizontal && selectedCategory === 'All' ? (
+                  <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
+                    {section.items.map((item, idx) => (
+                      <MediaCard
+                        key={`${item.url}-${idx}`}
+                        item={item}
+                        compact
+                        onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className={`grid gap-4 ${gridColsClass}`}>
+                    {section.items.map((item, idx) => (
+                      <MediaCard
+                        key={`${item.url}-${idx}`}
+                        item={item}
+                        onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {selectedCategory === 'All' &&
+                sectionIdx === 0 &&
+                recommendedItems.length > 0 && (
+                  <section className="space-y-3.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <Sparkles className="h-4 w-4 text-[var(--accent-brand)]" />
+                        <h2 className="text-base font-bold tracking-tight text-white">
+                          Recommended For You
+                        </h2>
+                      </div>
+                      <span className="text-xs text-[var(--text-secondary)]">
+                        {watchHistory.length > 0 || library.length > 0
+                          ? 'Based on your watch history & favorites'
+                          : `Top picks from ${activeProvider}`}
+                      </span>
+                    </div>
+                    <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
+                      {recommendedItems.map((item, idx) => (
+                        <MediaCard
+                          key={`rec-${item.url}-${idx}`}
+                          item={item}
+                          compact
+                          onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                )}
+            </div>
           ))}
 
           {hasNext && (

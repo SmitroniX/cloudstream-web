@@ -14,7 +14,11 @@ fn default_link_type() -> String {
 }
 
 fn default_theme() -> String {
-    "serivia".to_string()
+    "system".to_string()
+}
+
+fn default_sidebar_mode() -> String {
+    "expanded".to_string()
 }
 
 fn default_startup_tab() -> String {
@@ -288,6 +292,46 @@ pub struct Episode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct ActorProfile {
+    pub name: String,
+    #[serde(default)]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginProviderDomain {
+    pub name: String,
+    pub main_url: String,
+    pub default_main_url: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub lang: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSettingEntry {
+    pub key: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSettings {
+    pub plugin_id: String,
+    #[serde(default)]
+    pub has_custom_settings: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub providers: Vec<PluginProviderDomain>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub entries: Vec<PluginSettingEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct MediaDetails {
     pub name: String,
     pub url: String,
@@ -310,6 +354,12 @@ pub struct MediaDetails {
     pub tags: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub actors: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub actor_profiles: Vec<ActorProfile>,
+    #[serde(default)]
+    pub content_rating: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub external_ids: HashMap<String, String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub recommendations: Vec<SearchItem>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -490,6 +540,8 @@ pub struct AppSettings {
     pub hero_auto_rotate_secs: u32,
     #[serde(default)]
     pub compact_sidebar: bool,
+    #[serde(default = "default_sidebar_mode")]
+    pub sidebar_mode: String,
     #[serde(default)]
     pub enable_nsfw: bool,
 
@@ -568,6 +620,7 @@ impl Default for AppSettings {
             show_quality_badges: true,
             hero_auto_rotate_secs: default_hero_auto_rotate_secs(),
             compact_sidebar: false,
+            sidebar_mode: default_sidebar_mode(),
             enable_nsfw: false,
 
             auto_update_plugins: true,

@@ -32,6 +32,11 @@ data class Cs3Manifest(
     val requiresResources: Boolean? = null
 )
 
+data class StoredPluginSettings(
+    val domainOverrides: MutableMap<String, String> = mutableMapOf(),
+    val entries: MutableMap<String, String> = mutableMapOf()
+)
+
 class Cs3Loader(
     private val dataDir: Path,
     private val cacheDir: Path
@@ -43,7 +48,8 @@ class Cs3Loader(
         val classLoader: URLClassLoader,
         val instance: Any,
         val providers: List<MainAPI>,
-        val extractors: List<ExtractorApi>
+        val extractors: List<ExtractorApi>,
+        val defaultMainUrls: Map<String, String>
     )
 
     private val mapper = jacksonObjectMapper()
@@ -169,6 +175,9 @@ class Cs3Loader(
 
             val providers = APIHolder.getProvidersForPlugin(id)
             val extractors = APIHolder.getExtractorsForPlugin(id)
+            val defaultMainUrls = providers.associate { it.name to it.mainUrl }
+            applyStoredPluginSettings(id, providers)
+
             val pluginName = manifest?.name?.takeIf { it.isNotBlank() }
                 ?: providers.firstOrNull()?.name
                 ?: id
@@ -180,7 +189,8 @@ class Cs3Loader(
                 classLoader = classLoader,
                 instance = instance,
                 providers = providers,
-                extractors = extractors
+                extractors = extractors,
+                defaultMainUrls = defaultMainUrls
             )
             initialized = true
 
@@ -235,6 +245,117 @@ class Cs3Loader(
         return APIHolder.allProviders.map { api ->
             api.toProviderInfo(api.sourcePlugin ?: "unknown")
         }
+    }
+
+    private fun pluginSettingsFile(pluginId: String): Path {
+        val safeId = pluginId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val dir = dataDir.resolve("plugin_settings")
+        Files.createDirectories(dir)
+        return dir.resolve("$safeId.json")
+    }
+
+    private fun readStoredPluginSettings(pluginId: String): StoredPluginSettings {
+        val file = pluginSettingsFile(pluginId)
+        if (!Files.isRegularFile(file)) return StoredPluginSettings()
+        return try {
+            mapper.readValue(file.toFile(), StoredPluginSettings::class.java)
+        } catch (_: Throwable) {
+            StoredPluginSettings()
+        }
+    }
+
+    private fun writeStoredPluginSettings(pluginId: String, settings: StoredPluginSettings) {
+        val file = pluginSettingsFile(pluginId)
+        mapper.writerWithDefaultPrettyPrinter().writeValue(file.toFile(), settings)
+    }
+
+    private fun applyStoredPluginSettings(pluginId: String, providers: List<MainAPI>) {
+        val stored = readStoredPluginSettings(pluginId)
+        for (api in providers) {
+            val overrideUrl = stored.domainOverrides[api.name]?.trim()
+            if (!overrideUrl.isNullOrEmpty()) {
+                api.mainUrl = overrideUrl
+            }
+        }
+        if (stored.entries.isNotEmpty()) {
+            val prefs = CloudStreamApp.context?.getSharedPreferences(
+                CloudStreamApp.PREF_NAME,
+                Context.MODE_PRIVATE
+            )
+            val editor = prefs?.edit()
+            for ((k, v) in stored.entries) {
+                if (k.isNotBlank()) {
+                    CloudStreamApp.setKey(k, v)
+                    editor?.putString(k, v)
+                }
+            }
+            editor?.apply()
+        }
+    }
+
+    @Synchronized
+    fun getPluginSettings(pluginId: String): PluginSettingsDto {
+        val loaded = loadedPlugins[pluginId]
+        val stored = readStoredPluginSettings(pluginId)
+        val hasCustomSettings = (loaded?.instance as? Plugin)?.openSettings != null
+        val providers = loaded?.providers?.map { api ->
+            PluginProviderDomainDto(
+                name = api.name,
+                mainUrl = api.mainUrl,
+                defaultMainUrl = loaded.defaultMainUrls[api.name] ?: api.mainUrl,
+                lang = api.lang
+            )
+        } ?: emptyList()
+
+        val entries = stored.entries.entries
+            .sortedBy { it.key }
+            .map { (k, v) -> PluginSettingEntryDto(key = k, value = v) }
+
+        return PluginSettingsDto(
+            pluginId = pluginId,
+            hasCustomSettings = hasCustomSettings,
+            providers = providers,
+            entries = entries
+        )
+    }
+
+    @Synchronized
+    fun savePluginSettings(
+        pluginId: String,
+        domainOverrides: Map<String, String>,
+        entries: Map<String, String>
+    ): PluginSettingsDto {
+        val loaded = loadedPlugins[pluginId]
+        val normalizedDomains = mutableMapOf<String, String>()
+        for ((apiName, rawUrl) in domainOverrides) {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isNotEmpty()) {
+                normalizedDomains[apiName] = trimmed
+            }
+        }
+        val normalizedEntries = mutableMapOf<String, String>()
+        for ((k, v) in entries) {
+            val cleanKey = k.trim()
+            if (cleanKey.isNotEmpty()) {
+                normalizedEntries[cleanKey] = v
+            }
+        }
+
+        val updated = StoredPluginSettings(
+            domainOverrides = normalizedDomains,
+            entries = normalizedEntries
+        )
+        writeStoredPluginSettings(pluginId, updated)
+
+        if (loaded != null) {
+            for (api in loaded.providers) {
+                val nextUrl = normalizedDomains[api.name]
+                api.mainUrl = nextUrl ?: (loaded.defaultMainUrls[api.name] ?: api.mainUrl)
+            }
+            applyStoredPluginSettings(pluginId, loaded.providers)
+        }
+
+        return getPluginSettings(pluginId)
     }
 
     private fun invokePluginLoad(pluginClass: Class<*>, instance: Any, context: Context) {

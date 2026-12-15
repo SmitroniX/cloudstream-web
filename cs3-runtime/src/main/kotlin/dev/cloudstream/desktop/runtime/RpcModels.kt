@@ -56,6 +56,12 @@ data class EpisodeDto(
     val airDate: String?
 )
 
+data class ActorProfileDto(
+    val name: String,
+    val imageUrl: String?,
+    val role: String?
+)
+
 data class MediaDetailsDto(
     val name: String,
     val url: String,
@@ -69,10 +75,32 @@ data class MediaDetailsDto(
     val durationMinutes: Int?,
     val tags: List<String>,
     val actors: List<String>,
+    val actorProfiles: List<ActorProfileDto>,
+    val contentRating: String?,
+    val externalIds: Map<String, String>,
     val recommendations: List<SearchItemDto>,
     val episodes: List<EpisodeDto>,
     val movieData: String?,
     val trailerUrl: String?
+)
+
+data class PluginProviderDomainDto(
+    val name: String,
+    val mainUrl: String,
+    val defaultMainUrl: String,
+    val lang: String
+)
+
+data class PluginSettingEntryDto(
+    val key: String,
+    val value: String
+)
+
+data class PluginSettingsDto(
+    val pluginId: String,
+    val hasCustomSettings: Boolean,
+    val providers: List<PluginProviderDomainDto>,
+    val entries: List<PluginSettingEntryDto>
 )
 
 data class StreamLinkDto(
@@ -187,6 +215,15 @@ fun LoadResponse.toMediaDetails(fallbackApiName: String): MediaDetailsDto {
         is TorrentLoadResponse -> magnet ?: torrent
         else -> null
     }
+    val actorProfilesList = actors?.map { ad ->
+        val roleText = ad.roleString?.takeIf { it.isNotBlank() } ?: ad.role?.name
+        ActorProfileDto(
+            name = ad.actor.name,
+            imageUrl = ad.actor.image,
+            role = roleText
+        )
+    } ?: emptyList()
+
     return MediaDetailsDto(
         name = name,
         url = url,
@@ -200,6 +237,9 @@ fun LoadResponse.toMediaDetails(fallbackApiName: String): MediaDetailsDto {
         durationMinutes = duration,
         tags = tags ?: emptyList(),
         actors = actors?.map { it.actor.name } ?: emptyList(),
+        actorProfiles = actorProfilesList,
+        contentRating = contentRating,
+        externalIds = syncData.toMap(),
         recommendations = recommendations?.map { it.toSearchItem(fallbackApiName) } ?: emptyList(),
         episodes = episodesList,
         movieData = movieDataVal,

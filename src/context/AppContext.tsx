@@ -19,8 +19,10 @@ import {
   type RuntimeBootState,
   type RuntimeStatus,
   type SearchItem,
+  type SidebarMode,
   type StreamLink,
   type SubtitleTrack,
+  type ThemeName,
   type WatchProgress,
 } from '../types/cloudstream';
 import { extractErrorMessage } from '../utils/format';
@@ -80,6 +82,11 @@ interface AppContextValue {
   runtimeBootState: RuntimeBootState;
   settings: AppSettings;
   updateSettings: (next: AppSettings) => Promise<void>;
+  effectiveTheme: 'light' | 'dark' | 'amoled' | 'slate';
+  setThemeMode: (mode: ThemeName) => void;
+  cycleThemeMode: () => void;
+  sidebarMode: SidebarMode;
+  cycleSidebarMode: () => void;
   library: LibraryItem[];
   refreshLibrary: () => Promise<void>;
   toggleLibraryBookmark: (item: SearchItem) => Promise<void>;
@@ -285,7 +292,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             name: item.name,
             posterUrl: item.posterUrl ?? null,
             tvType: item.tvType,
-            status: 'watching',
+            status: 'favorite',
             updatedAt: Math.floor(Date.now() / 1000),
           });
           await refreshLibrary();
@@ -313,11 +320,93 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSettings(saved);
   }, []);
 
-  // Apply theme to document root whenever settings.theme changes
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+
   useEffect(() => {
-    const theme = settings.theme || 'serivia';
-    document.documentElement.dataset.theme = theme;
-  }, [settings.theme]);
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const effectiveTheme: 'light' | 'dark' | 'amoled' | 'slate' =
+    settings.theme === 'system'
+      ? systemPrefersDark
+        ? 'dark'
+        : 'light'
+      : settings.theme === 'light'
+      ? 'light'
+      : settings.theme === 'amoled'
+      ? 'amoled'
+      : settings.theme === 'slate'
+      ? 'slate'
+      : 'dark';
+
+  // Apply resolved theme to document root
+  useEffect(() => {
+    document.documentElement.dataset.theme = effectiveTheme;
+  }, [effectiveTheme]);
+
+  const setThemeMode = useCallback(
+    (mode: ThemeName) => {
+      const next: AppSettings = { ...settingsRef.current, theme: mode };
+      settingsRef.current = next;
+      setSettings(next);
+      api
+        .saveSettings(next)
+        .then((saved) => {
+          settingsRef.current = saved;
+          setSettings(saved);
+        })
+        .catch(() => {});
+    },
+    [],
+  );
+
+  const cycleThemeMode = useCallback(() => {
+    const order: ThemeName[] = ['system', 'light', 'dark'];
+    const current = settingsRef.current.theme;
+    const idx = order.indexOf(current);
+    const next = order[(idx + 1) % order.length];
+    setThemeMode(next);
+  }, [setThemeMode]);
+
+  const sidebarMode: SidebarMode =
+    settings.sidebarMode === 'compact' || settings.sidebarMode === 'hidden'
+      ? settings.sidebarMode
+      : settings.compactSidebar
+      ? 'compact'
+      : 'expanded';
+
+  const cycleSidebarMode = useCallback(() => {
+    const cur: SidebarMode =
+      settingsRef.current.sidebarMode === 'compact' ||
+      settingsRef.current.sidebarMode === 'hidden'
+        ? settingsRef.current.sidebarMode
+        : settingsRef.current.compactSidebar
+        ? 'compact'
+        : 'expanded';
+    const order: SidebarMode[] = ['expanded', 'compact', 'hidden'];
+    const nextMode = order[(order.indexOf(cur) + 1) % order.length];
+    const nextSettings: AppSettings = {
+      ...settingsRef.current,
+      sidebarMode: nextMode,
+      compactSidebar: nextMode === 'compact',
+    };
+    settingsRef.current = nextSettings;
+    setSettings(nextSettings);
+    api
+      .saveSettings(nextSettings)
+      .then((saved) => {
+        settingsRef.current = saved;
+        setSettings(saved);
+      })
+      .catch(() => {});
+  }, []);
 
   const openRepoPreview = useCallback((url: string) => {
     const normalized = api.normalizeRepoUrl(url);
@@ -559,6 +648,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         runtimeBootState,
         settings,
         updateSettings,
+        effectiveTheme,
+        setThemeMode,
+        cycleThemeMode,
+        sidebarMode,
+        cycleSidebarMode,
         library,
         refreshLibrary,
         toggleLibraryBookmark,

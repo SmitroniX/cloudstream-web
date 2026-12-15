@@ -32,6 +32,7 @@ import type {
   PlayerMode,
   PosterSize,
   ResizeMode,
+  SidebarMode,
   StartupTab,
   StorageStats,
   SubtitleEdgeStyle,
@@ -81,8 +82,20 @@ const THEMES: Array<{
   swatches: [string, string, string];
 }> = [
   {
-    id: 'serivia',
-    label: 'Serivia Charcoal',
+    id: 'system',
+    label: 'System Default',
+    desc: 'Automatically matches Windows / OS light or dark mode',
+    swatches: ['#F6F7FB', '#14171C', '#F5B82E'],
+  },
+  {
+    id: 'light',
+    label: 'Light Daylight',
+    desc: 'Clean bright surfaces with high-contrast slate ink',
+    swatches: ['#F6F7FB', '#FFFFFF', '#D9920B'],
+  },
+  {
+    id: 'dark',
+    label: 'Serivia Dark',
     desc: 'Matte charcoal & warm gold accent',
     swatches: ['#14171C', '#181C22', '#F5B82E'],
   },
@@ -126,6 +139,7 @@ export function SettingsPage() {
   const {
     settings,
     updateSettings,
+    setThemeMode,
     runtimeStatus,
     refreshRuntimeAndProviders,
     refreshLibrary,
@@ -438,9 +452,9 @@ export function SettingsPage() {
                       }
                       className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                     >
-                      <option value="home" className="bg-[#181C22]">Home</option>
-                      <option value="search" className="bg-[#181C22]">Search</option>
-                      <option value="library" className="bg-[#181C22]">Favorites / Library</option>
+                      <option value="home" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Home</option>
+                      <option value="search" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Search</option>
+                      <option value="library" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Favorites / Library</option>
                     </select>
                   </div>
 
@@ -606,7 +620,7 @@ export function SettingsPage() {
                       className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                     >
                       {QUALITIES.map((q) => (
-                        <option key={q} value={q} className="bg-[#181C22]">
+                        <option key={q} value={q} className="bg-[var(--bg-stage)] text-[var(--text-primary)]">
                           {q === 2160 ? '4K (2160p)' : `${q}p`}
                         </option>
                       ))}
@@ -628,7 +642,7 @@ export function SettingsPage() {
                       className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                     >
                       {SPEEDS.map((spd) => (
-                        <option key={spd} value={spd} className="bg-[#181C22]">
+                        <option key={spd} value={spd} className="bg-[var(--bg-stage)] text-[var(--text-primary)]">
                           {spd}x
                         </option>
                       ))}
@@ -649,9 +663,9 @@ export function SettingsPage() {
                       }
                       className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                     >
-                      <option value="contain" className="bg-[#181C22]">Fit (Contain)</option>
-                      <option value="cover" className="bg-[#181C22]">Zoom (Cover)</option>
-                      <option value="fill" className="bg-[#181C22]">Stretch (Fill)</option>
+                      <option value="contain" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Fit (Contain)</option>
+                      <option value="cover" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Zoom (Cover)</option>
+                      <option value="fill" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Stretch (Fill)</option>
                     </select>
                   </div>
                 </div>
@@ -672,7 +686,7 @@ export function SettingsPage() {
                       className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                     >
                       {SEEK_STEPS.map((s) => (
-                        <option key={s} value={s} className="bg-[#181C22]">
+                        <option key={s} value={s} className="bg-[var(--bg-stage)] text-[var(--text-primary)]">
                           {s}s
                         </option>
                       ))}
@@ -807,9 +821,9 @@ export function SettingsPage() {
                       }
                       className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                     >
-                      <option value="sans" className="bg-[#181C22]">Sans Serif</option>
-                      <option value="serif" className="bg-[#181C22]">Serif</option>
-                      <option value="mono" className="bg-[#181C22]">Monospace</option>
+                      <option value="sans" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Sans Serif</option>
+                      <option value="serif" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Serif</option>
+                      <option value="mono" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Monospace</option>
                     </select>
                   </div>
 
@@ -827,9 +841,9 @@ export function SettingsPage() {
                       }
                       className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                     >
-                      <option value="shadow" className="bg-[#181C22]">Drop Shadow</option>
-                      <option value="outline" className="bg-[#181C22]">Text Outline</option>
-                      <option value="none" className="bg-[#181C22]">None</option>
+                      <option value="shadow" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Drop Shadow</option>
+                      <option value="outline" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Text Outline</option>
+                      <option value="none" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">None</option>
                     </select>
                   </div>
 
@@ -1021,7 +1035,7 @@ export function SettingsPage() {
                         type="button"
                         onClick={() => {
                           setDraft((p) => ({ ...p, theme: t.id }));
-                          document.documentElement.dataset.theme = t.id;
+                          setThemeMode(t.id);
                         }}
                         className={`rounded-2xl border p-3.5 text-left transition-all ${
                           active
@@ -1052,7 +1066,35 @@ export function SettingsPage() {
                   })}
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                      Sidebar Mode
+                    </label>
+                    <select
+                      value={draft.sidebarMode}
+                      onChange={(e) => {
+                        const mode = e.target.value as SidebarMode;
+                        setDraft((p) => ({
+                          ...p,
+                          sidebarMode: mode,
+                          compactSidebar: mode === 'compact',
+                        }));
+                      }}
+                      className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
+                    >
+                      <option value="expanded" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">
+                        Expanded
+                      </option>
+                      <option value="compact" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">
+                        Compact Icon Rail
+                      </option>
+                      <option value="hidden" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">
+                        Hidden
+                      </option>
+                    </select>
+                  </div>
+
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
                       Poster Card Size
@@ -1067,9 +1109,9 @@ export function SettingsPage() {
                       }
                       className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                     >
-                      <option value="compact" className="bg-[#181C22]">Compact</option>
-                      <option value="normal" className="bg-[#181C22]">Normal</option>
-                      <option value="large" className="bg-[#181C22]">Large</option>
+                      <option value="compact" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Compact</option>
+                      <option value="normal" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Normal</option>
+                      <option value="large" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Large</option>
                     </select>
                   </div>
 
@@ -1114,9 +1156,16 @@ export function SettingsPage() {
                       <input
                         type="checkbox"
                         checked={draft[key]}
-                        onChange={(e) =>
-                          setDraft((p) => ({ ...p, [key]: e.target.checked }))
-                        }
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setDraft((p) => ({
+                            ...p,
+                            [key]: checked,
+                            ...(key === 'compactSidebar'
+                              ? { sidebarMode: checked ? 'compact' : 'expanded' }
+                              : {}),
+                          }));
+                        }}
                         className="h-4 w-4 accent-[#F5B82E]"
                       />
                     </label>
@@ -1189,7 +1238,10 @@ export function SettingsPage() {
                         type="checkbox"
                         checked={draft[key]}
                         onChange={(e) =>
-                          setDraft((p) => ({ ...p, [key]: e.target.checked }))
+                          setDraft((p) => ({
+                            ...p,
+                            [key]: e.target.checked,
+                          }))
                         }
                         className="h-4 w-4 accent-[#F5B82E]"
                       />
@@ -1217,11 +1269,11 @@ export function SettingsPage() {
                     }
                     className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                   >
-                    <option value="system" className="bg-[#181C22]">System Default DNS</option>
-                    <option value="cloudflare" className="bg-[#181C22]">Cloudflare (1.1.1.1)</option>
-                    <option value="google" className="bg-[#181C22]">Google Public DNS (8.8.8.8)</option>
-                    <option value="adguard" className="bg-[#181C22]">AdGuard DNS</option>
-                    <option value="quad9" className="bg-[#181C22]">Quad9 (9.9.9.9)</option>
+                    <option value="system" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">System Default DNS</option>
+                    <option value="cloudflare" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Cloudflare (1.1.1.1)</option>
+                    <option value="google" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Google Public DNS (8.8.8.8)</option>
+                    <option value="adguard" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">AdGuard DNS</option>
+                    <option value="quad9" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Quad9 (9.9.9.9)</option>
                   </select>
                 </div>
 
@@ -1344,8 +1396,8 @@ export function SettingsPage() {
                         }
                         className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                       >
-                        <option value="mp4" className="bg-[#181C22]">MP4 (.mp4)</option>
-                        <option value="ts" className="bg-[#181C22]">MPEG-TS (.ts)</option>
+                        <option value="mp4" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">MP4 (.mp4)</option>
+                        <option value="ts" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">MPEG-TS (.ts)</option>
                       </select>
                     </div>
                   </div>
@@ -1545,7 +1597,7 @@ export function SettingsPage() {
                       className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                     >
                       {HEAP_SIZES.map((mb) => (
-                        <option key={mb} value={mb} className="bg-[#181C22]">
+                        <option key={mb} value={mb} className="bg-[var(--bg-stage)] text-[var(--text-primary)]">
                           {mb} MB
                         </option>
                       ))}

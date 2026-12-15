@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Bookmark, History, Play, Trash2 } from 'lucide-react';
+import { Bookmark, Heart, History, Play, Trash2 } from 'lucide-react';
 import * as api from '../api/tauri';
 import { MediaCard } from '../components/MediaCard';
 import { ProxiedImage } from '../components/ProxiedImage';
@@ -15,7 +15,8 @@ import {
 type LibraryTab = 'all' | LibraryStatus | 'history';
 
 const TABS: Array<{ id: LibraryTab; label: string }> = [
-  { id: 'all', label: 'All' },
+  { id: 'favorite', label: 'Favorites' },
+  { id: 'all', label: 'All Saved' },
   { id: 'watching', label: 'Watching' },
   { id: 'plan_to_watch', label: 'Plan to Watch' },
   { id: 'completed', label: 'Completed' },
@@ -33,7 +34,7 @@ export function LibraryPage() {
     notify,
   } = useApp();
 
-  const [tab, setTab] = useState<LibraryTab>('all');
+  const [tab, setTab] = useState<LibraryTab>('favorite');
   const [clearing, setClearing] = useState(false);
 
   const filteredLibrary = useMemo(() => {
@@ -61,9 +62,14 @@ export function LibraryPage() {
       <div className="border-b border-white/[0.06] bg-[var(--bg-stage)] px-6 py-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-bold text-white">Library & History</h1>
+            <h1 className="flex items-center gap-2 text-xl font-bold text-white">
+              {tab === 'favorite' && (
+                <Heart className="h-5 w-5 fill-[#EF4444] text-[#EF4444]" />
+              )}
+              Favorites & Library
+            </h1>
             <p className="mt-0.5 text-xs text-slate-400">
-              {library.length} bookmarked titles · {watchHistory.length} history entries
+              {library.length} saved titles · {watchHistory.length} history entries
             </p>
           </div>
 
@@ -92,6 +98,7 @@ export function LibraryPage() {
                   : 'bg-[var(--bg-control)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
               }`}
             >
+              {t.id === 'favorite' && <Heart className="h-3.5 w-3.5" />}
               {t.id === 'history' && <History className="h-3.5 w-3.5" />}
               {t.label}
             </button>
@@ -164,12 +171,18 @@ export function LibraryPage() {
           )
         ) : filteredLibrary.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-24 text-center text-slate-500">
-            <Bookmark className="mb-3 h-10 w-10 opacity-30" />
-            <p className="text-sm font-medium text-slate-300">
+            {tab === 'favorite' ? (
+              <Heart className="mb-3 h-10 w-10 opacity-30" />
+            ) : (
+              <Bookmark className="mb-3 h-10 w-10 opacity-30" />
+            )}
+            <p className="text-sm font-medium text-[var(--text-secondary)]">
               No titles in {tab === 'all' ? 'your library' : LIBRARY_STATUS_LABELS[tab]}
             </p>
             <p className="mt-1 text-xs">
-              Open any movie or series and choose a bookmark status to track it here.
+              {tab === 'favorite'
+                ? 'Click the heart icon on any movie, series, or anime to favorite it.'
+                : 'Open any movie or series and choose a bookmark status to track it here.'}
             </p>
           </div>
         ) : (

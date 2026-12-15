@@ -205,10 +205,32 @@ Error Response (1 line JSON + `\n`):
   "durationMinutes": 120,
   "tags": ["Action", "Sci-Fi"],
   "actors": ["Actor 1"],
+  "actorProfiles": [{"name": "Actor 1", "imageUrl": "https://...", "role": "Main"}],
+  "contentRating": "PG-13",
+  "externalIds": {"imdb": "tt1234567"},
   "recommendations": [SearchItem],
   "episodes": [Episode],
   "movieData": "optional_data_for_movies",
   "trailerUrl": "optional"
+}
+```
+
+### `PluginSettings`
+```json
+{
+  "pluginId": "HDHub4u",
+  "hasCustomSettings": false,
+  "providers": [
+    {
+      "name": "HDHub4u",
+      "mainUrl": "https://...",
+      "defaultMainUrl": "https://...",
+      "lang": "hi"
+    }
+  ],
+  "entries": [
+    {"key": "preferredDomain", "value": "https://..."}
+  ]
 }
 ```
 
@@ -292,7 +314,7 @@ Error Response (1 line JSON + `\n`):
 ### `AppSettings` (All fields `#[serde(default)]` for backward compatibility)
 ```json
 {
-  "theme": "serivia",
+  "theme": "system",
   "startupTab": "home",
   "preferredLanguage": "en",
   "preferredLanguages": ["en"],
@@ -327,6 +349,7 @@ Error Response (1 line JSON + `\n`):
   "showQualityBadges": true,
   "heroAutoRotateSecs": 8,
   "compactSidebar": false,
+  "sidebarMode": "expanded",
   "enableNsfw": false,
 
   "autoUpdatePlugins": true,
@@ -349,7 +372,8 @@ Error Response (1 line JSON + `\n`):
 }
 ```
 Enum values:
-- `theme`: `"serivia"` | `"amoled"` | `"slate"`
+- `theme`: `"system"` | `"light"` | `"dark"` | `"serivia"` | `"amoled"` | `"slate"`
+- `sidebarMode`: `"expanded"` | `"compact"` | `"hidden"`
 - `startupTab`: `"home"` | `"search"` | `"library"`
 - `playerMode`: `"builtin"` | `"mpv"` | `"vlc"` | `"custom"`
 - `resizeMode`: `"contain"` | `"cover"` | `"fill"`
@@ -434,6 +458,8 @@ Enum values:
 - `toggle_plugin(internal_name: String, enabled: bool) -> InstalledPlugin`
 - `uninstall_plugin(internal_name: String) -> ()`
 - `check_plugin_updates() -> Vec<SitePlugin>`
+- `get_plugin_settings(plugin_id: String) -> PluginSettings`
+- `save_plugin_settings(plugin_id: String, domain_overrides: HashMap<String, String>, entries: HashMap<String, String>) -> PluginSettings`
 - `list_providers() -> Vec<ProviderInfo>`
 - `refresh_providers() -> Vec<ProviderInfo>`
 - `get_home_page(api_name: String, page: u32) -> HomePageResponse`
@@ -442,6 +468,7 @@ Enum values:
 - `get_media_details(api_name: String, url: String) -> MediaDetails`
 - `get_stream_links(api_name: String, data: String) -> LoadLinksResult`
 - `create_stream_session(url: String, referer: Option<String>, headers: Option<HashMap<String, String>>, link_type: Option<String>) -> String` (returns local `http://127.0.0.1:<port>/...` URL)
+- `get_cast_stream_url(url: String, referer: Option<String>, headers: Option<HashMap<String, String>>, link_type: Option<String>) -> String` (returns LAN `http://<lan-ip>:<cast-port>/...` URL for Smart TVs / mobile players)
 - `create_subtitle_url(url: String, headers: Option<HashMap<String, String>>) -> String` (returns local `http://127.0.0.1:<port>/subtitle/<id>` WebVTT URL)
 - `create_image_proxy_url(url: String, referer: Option<String>) -> String` (returns local `http://127.0.0.1:<port>/image?...` URL)
 - `detect_external_players() -> Vec<DetectedPlayer { id: String, name: String, path: String }>`

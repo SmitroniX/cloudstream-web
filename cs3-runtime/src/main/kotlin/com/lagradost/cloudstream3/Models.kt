@@ -285,6 +285,20 @@ interface LoadResponse {
         }
 
         @JvmStatic
+        @JvmName("addActorsData")
+        fun LoadResponse.addActors(data: List<ActorData>?) {
+            if (data.isNullOrEmpty()) return
+            actors = (actors ?: emptyList()) + data
+        }
+
+        @JvmStatic
+        @JvmName("addActorsPairs")
+        fun LoadResponse.addActors(pairs: List<Pair<Actor, ActorRole?>>?) {
+            if (pairs.isNullOrEmpty()) return
+            actors = (actors ?: emptyList()) + pairs.map { (actor, role) -> ActorData(actor, role) }
+        }
+
+        @JvmStatic
         fun LoadResponse.addActorsOnly(names: List<String>?) = addActors(names)
 
         @JvmStatic

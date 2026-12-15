@@ -15,9 +15,9 @@ use axum::Router;
 use dashmap::DashMap;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Arc, RwLock};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use url::Url;
 use uuid::Uuid;
 
@@ -54,6 +54,8 @@ impl ProxyState {
 pub struct ProxyServer {
     state: ProxyState,
     shutdown_tx: Option<oneshot::Sender<()>>,
+    cast_port: Arc<AsyncMutex<Option<u16>>>,
+    cast_shutdown_tx: Arc<std::sync::Mutex<Option<oneshot::Sender<()>>>>,
 }
 
 #[derive(Deserialize)]
@@ -98,14 +100,7 @@ impl ProxyServer {
             subtitles: Arc::new(DashMap::new()),
         };
 
-        let app = Router::new()
-            .route("/stream/{session_id}/index.m3u8", any(handle_playlist))
-            .route("/stream/{session_id}/playlist", any(handle_playlist))
-            .route("/stream/{session_id}/segment", any(handle_segment))
-            .route("/stream/{session_id}/direct", any(handle_direct))
-            .route("/subtitle/{sub_id}", get(handle_subtitle).options(handle_cors_preflight))
-            .route("/image", get(handle_image).options(handle_cors_preflight))
-            .with_state(state.clone());
+        let app = build_proxy_router(state.clone());
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
@@ -121,6 +116,8 @@ impl ProxyServer {
         Ok(Self {
             state,
             shutdown_tx: Some(shutdown_tx),
+            cast_port: Arc::new(AsyncMutex::new(None)),
+            cast_shutdown_tx: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -185,6 +182,69 @@ impl ProxyServer {
         }
     }
 
+    /// Registers a stream and ensures an on-demand LAN (`0.0.0.0:0`) cast proxy is running
+    /// so devices on the same network (Smart TVs, VLC mobile, Chromecast apps) can play it.
+    pub async fn register_cast_stream(
+        &self,
+        url: String,
+        referer: Option<String>,
+        headers: HashMap<String, String>,
+        link_type: Option<&str>,
+    ) -> Result<String> {
+        let mut port_guard = self.cast_port.lock().await;
+        if port_guard.is_none() {
+            let listener = tokio::net::TcpListener::bind("0.0.0.0:0")
+                .await
+                .context("Failed to bind LAN cast proxy")?;
+            let port = listener.local_addr()?.port();
+            let lan_host = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+            let cast_state = ProxyState {
+                client: Arc::clone(&self.state.client),
+                base_url: format!("http://{lan_host}:{port}"),
+                streams: Arc::clone(&self.state.streams),
+                subtitles: Arc::clone(&self.state.subtitles),
+            };
+            let app = build_proxy_router(cast_state);
+            let (tx, rx) = oneshot::channel::<()>();
+            if let Ok(mut guard) = self.cast_shutdown_tx.lock() {
+                *guard = Some(tx);
+            }
+            tokio::spawn(async move {
+                let server = axum::serve(listener, app).with_graceful_shutdown(async {
+                    let _ = rx.await;
+                });
+                if let Err(err) = server.await {
+                    tracing::error!("cs-proxy cast server error: {err}");
+                }
+            });
+            *port_guard = Some(port);
+        }
+
+        let port = port_guard.unwrap();
+        let lan_host = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+        let session_id = Uuid::new_v4().to_string();
+        let is_hls = link_type
+            .map(|lt| lt.eq_ignore_ascii_case("m3u8") || lt.eq_ignore_ascii_case("hls"))
+            .unwrap_or(false)
+            || is_hls_url(&url);
+
+        self.state.streams.insert(
+            session_id.clone(),
+            StreamSession {
+                url,
+                referer,
+                headers,
+            },
+        );
+
+        let base = format!("http://{lan_host}:{port}");
+        if is_hls {
+            Ok(format!("{base}/stream/{session_id}/index.m3u8"))
+        } else {
+            Ok(format!("{base}/stream/{session_id}/direct"))
+        }
+    }
+
     pub fn register_subtitle(&self, url: String, headers: HashMap<String, String>) -> String {
         let sub_id = Uuid::new_v4().to_string();
         self.state
@@ -214,7 +274,30 @@ impl Drop for ProxyServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
+        if let Ok(mut guard) = self.cast_shutdown_tx.lock() {
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(());
+            }
+        }
     }
+}
+
+fn build_proxy_router(state: ProxyState) -> Router {
+    Router::new()
+        .route("/stream/{session_id}/index.m3u8", any(handle_playlist))
+        .route("/stream/{session_id}/playlist", any(handle_playlist))
+        .route("/stream/{session_id}/segment", any(handle_segment))
+        .route("/stream/{session_id}/direct", any(handle_direct))
+        .route("/subtitle/{sub_id}", get(handle_subtitle).options(handle_cors_preflight))
+        .route("/image", get(handle_image).options(handle_cors_preflight))
+        .with_state(state)
+}
+
+fn detect_lan_ip() -> Option<String> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    let addr = socket.local_addr().ok()?;
+    Some(addr.ip().to_string())
 }
 
 async fn handle_cors_preflight() -> Response {
