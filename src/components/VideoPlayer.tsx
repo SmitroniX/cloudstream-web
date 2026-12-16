@@ -28,7 +28,12 @@ import {
 import * as api from '../api/tauri';
 import { useApp, type PlaybackSession } from '../context/AppContext';
 import { useWatchTogether } from '../context/WatchTogetherContext';
-import type { ResizeMode, StreamMediaInfo } from '../types/cloudstream';
+import type {
+  ResizeMode,
+  StreamMediaInfo,
+  StreamPerformanceMode,
+  StreamStatsSnapshot,
+} from '../types/cloudstream';
 import { extractErrorMessage, formatDuration, qualityLabel } from '../utils/format';
 import { isPlayableStreamLink, pickBestStreamIndex } from '../utils/stream';
 
@@ -76,6 +81,72 @@ function extractLinkLanguageHint(name: string, source: string): string | null {
   if (/\bkor\b/.test(hay)) return 'Korean';
   if (/\bdub\b/.test(hay)) return 'Dubbed';
   return null;
+}
+
+function buildHlsConfig(
+  mode: StreamPerformanceMode | undefined,
+  startPosition: number,
+): Partial<ConstructorParameters<typeof Hls>[0]> {
+  const startPos = startPosition > 1 && Number.isFinite(startPosition) ? startPosition : -1;
+  if (mode === 'turbo') {
+    return {
+      enableWorker: true,
+      lowLatencyMode: false,
+      startPosition: startPos,
+      maxBufferLength: 60,
+      maxMaxBufferLength: 180,
+      maxBufferSize: 320 * 1000 * 1000,
+      backBufferLength: 30,
+      startFragPrefetch: true,
+      capLevelOnFPSDrop: true,
+      abrEwmaDefaultEstimate: 12_000_000,
+      fragLoadingTimeOut: 30000,
+      manifestLoadingTimeOut: 20000,
+      levelLoadingTimeOut: 20000,
+    };
+  }
+  if (mode === 'saver') {
+    return {
+      enableWorker: true,
+      lowLatencyMode: false,
+      startPosition: startPos,
+      maxBufferLength: 20,
+      maxMaxBufferLength: 45,
+      maxBufferSize: 60 * 1000 * 1000,
+      backBufferLength: 10,
+      startFragPrefetch: false,
+      capLevelOnFPSDrop: true,
+      abrEwmaDefaultEstimate: 1_200_000,
+      maxStarvationDelay: 4,
+      fragLoadingTimeOut: 30000,
+      manifestLoadingTimeOut: 20000,
+      levelLoadingTimeOut: 20000,
+    };
+  }
+  return {
+    enableWorker: true,
+    lowLatencyMode: false,
+    startPosition: startPos,
+    maxBufferLength: 40,
+    maxMaxBufferLength: 120,
+    maxBufferSize: 220 * 1000 * 1000,
+    backBufferLength: 20,
+    startFragPrefetch: true,
+    capLevelOnFPSDrop: true,
+    abrEwmaDefaultEstimate: 5_000_000,
+    fragLoadingTimeOut: 30000,
+    manifestLoadingTimeOut: 20000,
+    levelLoadingTimeOut: 20000,
+  };
+}
+
+function formatBandwidthRate(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return '';
+  const mbps = bps / (1024 * 1024);
+  if (mbps >= 10) return `${mbps.toFixed(0)} MB/s`;
+  if (mbps >= 1) return `${mbps.toFixed(1)} MB/s`;
+  const kbps = bps / 1024;
+  return `${Math.round(kbps)} KB/s`;
 }
 
 function formatAudioTrackLabel(
@@ -187,17 +258,23 @@ export function VideoPlayer({
   const [selectedDirectAudioIdx, setSelectedDirectAudioIdx] = useState(0);
   const [silentAudioWarning, setSilentAudioWarning] = useState(false);
   const [silentWarningDismissed, setSilentWarningDismissed] = useState(false);
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const [streamStats, setStreamStats] = useState<StreamStatsSnapshot | null>(null);
   const [partyChatDraft, setPartyChatDraft] = useState('');
   const [copiedPartyCode, setCopiedPartyCode] = useState(false);
   const [nextEpBusy, setNextEpBusy] = useState(false);
   const suppressBroadcastUntilRef = useRef(0);
   const directSessionBaseRef = useRef<string | null>(null);
+  const sessionBaseRef = useRef<string | null>(null);
   const remuxOffsetRef = useRef(0);
   remuxOffsetRef.current = remuxOffsetSecs;
   const isRemuxActiveRef = useRef(false);
   isRemuxActiveRef.current = isRemuxActive;
   const autoRemuxTriggeredRef = useRef(false);
   const silentCheckDoneRef = useRef(false);
+  const initialSeekAppliedRef = useRef(false);
+  const scrubTimeRef = useRef<number | null>(null);
+  scrubTimeRef.current = scrubTime;
 
   const seekStep = Math.max(1, settings.seekStepSecs || 10);
   const skipIntroSecs = Math.max(0, settings.skipIntroSecs || 0);
@@ -287,10 +364,13 @@ export function VideoPlayer({
           'info',
         );
 
-        const videoPos = videoRef.current?.currentTime;
+        const rawVideoPos = videoRef.current?.currentTime ?? 0;
+        const absPos = isRemuxActiveRef.current
+          ? remuxOffsetRef.current + rawVideoPos
+          : rawVideoPos;
         const pos =
-          videoPos != null && Number.isFinite(videoPos) && videoPos > 0
-            ? videoPos
+          Number.isFinite(absPos) && absPos > 0
+            ? absPos
             : currentSession.startSecs ?? currentTimeRef.current;
 
         setStreamError(null);
@@ -315,10 +395,13 @@ export function VideoPlayer({
     const nextIdx = untriedIdx >= 0 ? untriedIdx : findNextPlayableIndex(false);
     if (nextIdx < 0) return;
 
-    const videoPos = videoRef.current?.currentTime;
+    const rawVideoPos = videoRef.current?.currentTime ?? 0;
+    const absPos = isRemuxActiveRef.current
+      ? remuxOffsetRef.current + rawVideoPos
+      : rawVideoPos;
     const pos =
-      videoPos != null && Number.isFinite(videoPos) && videoPos > 0
-        ? videoPos
+      Number.isFinite(absPos) && absPos > 0
+        ? absPos
         : currentSession.startSecs ?? currentTimeRef.current;
 
     setStreamError(null);
@@ -339,20 +422,25 @@ export function VideoPlayer({
   }, [settings.resizeMode]);
 
   const persistProgress = useCallback(
-    (pos?: number, dur?: number) => {
+    async (pos?: number, dur?: number): Promise<void> => {
       const video = videoRef.current;
       const rawPos = video?.currentTime ?? 0;
+      const computedPos = isRemuxActiveRef.current
+        ? remuxOffsetRef.current + rawPos
+        : rawPos;
+      // Preserve last known timeline position if <video> reset to 0 during src switch/unmount
       const positionSecs =
-        pos ?? (isRemuxActiveRef.current ? remuxOffsetRef.current + rawPos : rawPos);
+        pos ??
+        (computedPos > 0.5 ? computedPos : Math.max(computedPos, currentTimeRef.current));
       const probedDur = probedMedia?.durationSecs ?? 0;
       const rawDur = video?.duration ?? 0;
-      const durationSecs =
-        dur ??
-        (Number.isFinite(rawDur) && rawDur > 0 ? rawDur : probedDur);
+      const resolvedDur =
+        Number.isFinite(rawDur) && rawDur > 0 ? rawDur : probedDur;
+      const durationSecs = dur ?? resolvedDur;
       if (!Number.isFinite(positionSecs) || positionSecs <= 0) return;
 
-      api
-        .saveWatchProgress({
+      try {
+        await api.saveWatchProgress({
           id: `${session.apiName}::${session.mediaUrl}::${session.episodeData}`,
           apiName: session.apiName,
           mediaUrl: session.mediaUrl,
@@ -365,8 +453,10 @@ export function VideoPlayer({
           positionSecs,
           durationSecs: Number.isFinite(durationSecs) ? durationSecs : 0,
           updatedAt: Math.floor(Date.now() / 1000),
-        })
-        .catch(() => {});
+        });
+      } catch {
+        // ignore persistence errors on teardown
+      }
     },
     [probedMedia?.durationSecs, session],
   );
@@ -495,14 +585,23 @@ export function VideoPlayer({
     setHlsAudioTracks([]);
     setSelectedHlsAudio(-1);
     setProbedMedia(null);
+    setDuration(0);
+    setScrubTime(null);
+    setStreamStats(null);
     setIsRemuxActive(false);
+    isRemuxActiveRef.current = false;
     setRemuxOffsetSecs(0);
+    remuxOffsetRef.current = 0;
     setSelectedDirectAudioIdx(0);
     setSilentAudioWarning(false);
     setSilentWarningDismissed(false);
     directSessionBaseRef.current = null;
+    sessionBaseRef.current = null;
     autoRemuxTriggeredRef.current = false;
     silentCheckDoneRef.current = false;
+    initialSeekAppliedRef.current = false;
+    currentTimeRef.current = session.startSecs ?? 0;
+    setCurrentTime(session.startSecs ?? 0);
 
     Promise.all([
       api.createStreamSession(
@@ -525,7 +624,11 @@ export function VideoPlayer({
       .then(([resolvedStream, resolvedSubs]) => {
         if (cancelled) return;
         if (resolvedStream.endsWith('/direct')) {
-          directSessionBaseRef.current = resolvedStream.slice(0, -'/direct'.length);
+          const base = resolvedStream.slice(0, -'/direct'.length);
+          directSessionBaseRef.current = base;
+          sessionBaseRef.current = base;
+        } else if (resolvedStream.endsWith('/index.m3u8')) {
+          sessionBaseRef.current = resolvedStream.slice(0, -'/index.m3u8'.length);
         }
         setStreamSrc(resolvedStream);
         const validSubs = resolvedSubs.filter(
@@ -589,9 +692,28 @@ export function VideoPlayer({
         activeLink.url.toLowerCase().includes('.m3u8'));
 
     const applyInitialSeek = () => {
-      const target = session.startSecs ?? currentTimeRef.current;
-      if (!isRemuxActiveRef.current && target > 1 && Number.isFinite(target)) {
-        video.currentTime = target;
+      const target =
+        currentTimeRef.current > 1
+          ? currentTimeRef.current
+          : session.startSecs ?? 0;
+      if (
+        !isRemuxActiveRef.current &&
+        !initialSeekAppliedRef.current &&
+        target > 1 &&
+        Number.isFinite(target)
+      ) {
+        if (Math.abs(video.currentTime - target) > 2) {
+          try {
+            video.currentTime = target;
+          } catch {
+            // retry on canplay if browser wasn't seekable yet at loadedmetadata
+          }
+        }
+        if (Math.abs(video.currentTime - target) <= 2 || video.readyState >= 3) {
+          initialSeekAppliedRef.current = true;
+        }
+      } else if (!isRemuxActiveRef.current && target <= 1) {
+        initialSeekAppliedRef.current = true;
       }
       video.volume = volumeRef.current;
       video.muted = mutedRef.current;
@@ -600,19 +722,16 @@ export function VideoPlayer({
       setLoadingStream(false);
     };
 
+    let onLoaded: (() => void) | null = null;
+    let onCanPlay: (() => void) | null = null;
+    let onSeeked: (() => void) | null = null;
+
     if (isHls && Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 90,
-        maxBufferSize: 180 * 1000 * 1000,
-        backBufferLength: 20,
-        startFragPrefetch: true,
-        fragLoadingTimeOut: 30000,
-        manifestLoadingTimeOut: 20000,
-        levelLoadingTimeOut: 20000,
-      });
+      const resumePos =
+        !initialSeekAppliedRef.current && (session.startSecs ?? 0) > 1
+          ? session.startSecs!
+          : -1;
+      const hls = new Hls(buildHlsConfig(settings.streamPerformanceMode, resumePos));
       hlsRef.current = hls;
       hls.loadSource(streamSrc);
       hls.attachMedia(video);
@@ -625,6 +744,9 @@ export function VideoPlayer({
           })),
         );
         setSelectedHlsLevel(hls.currentLevel);
+        if (resumePos > 1) {
+          initialSeekAppliedRef.current = true;
+        }
         applyInitialSeek();
       });
       hls.on(Hls.Events.LEVEL_SWITCHED, (_ev, data) => {
@@ -663,8 +785,18 @@ export function VideoPlayer({
       });
     } else {
       video.src = streamSrc;
-      const onLoaded = () => applyInitialSeek();
-      video.addEventListener('loadedmetadata', onLoaded, { once: true });
+      onLoaded = () => applyInitialSeek();
+      onCanPlay = () => applyInitialSeek();
+      onSeeked = () => {
+        const target =
+          currentTimeRef.current > 1 ? currentTimeRef.current : session.startSecs ?? 0;
+        if (target <= 1 || Math.abs(video.currentTime - target) <= 3) {
+          initialSeekAppliedRef.current = true;
+        }
+      };
+      video.addEventListener('loadedmetadata', onLoaded);
+      video.addEventListener('canplay', onCanPlay);
+      video.addEventListener('seeked', onSeeked);
     }
 
     // Background audio/codec inspection on direct MKV/MP4 proxy streams
@@ -676,7 +808,9 @@ export function VideoPlayer({
           if (!info) return;
           setProbedMedia(info);
           if (info.durationSecs && info.durationSecs > 0) {
-            setDuration((prev) => (Number.isFinite(prev) && prev > 0 ? prev : info.durationSecs!));
+            setDuration((prev) =>
+              Number.isFinite(prev) && prev > 0 ? prev : info.durationSecs!,
+            );
           }
           if (
             info.needsAudioTranscode &&
@@ -692,11 +826,20 @@ export function VideoPlayer({
                   t.title?.toLowerCase().includes(pref),
               ) ?? info.audioTracks[0];
             const audioIdx = preferredTrack?.index ?? 0;
+            const livePos = videoRef.current?.currentTime ?? 0;
+            const resumeFallback = session.startSecs ?? 0;
             const curPos =
-              remuxOffsetRef.current + (videoRef.current?.currentTime ?? session.startSecs ?? 0);
+              !initialSeekAppliedRef.current && resumeFallback > livePos
+                ? resumeFallback
+                : remuxOffsetRef.current + Math.max(livePos, currentTimeRef.current);
+            initialSeekAppliedRef.current = true;
             setSelectedDirectAudioIdx(audioIdx);
             setRemuxOffsetSecs(curPos);
+            remuxOffsetRef.current = curPos;
             setIsRemuxActive(true);
+            isRemuxActiveRef.current = true;
+            currentTimeRef.current = curPos;
+            setCurrentTime(curPos);
             setLoadingStream(true);
             setStreamSrc(
               `${directBase}/remux?audio=${audioIdx}&start=${Math.max(0, curPos).toFixed(2)}`,
@@ -711,6 +854,9 @@ export function VideoPlayer({
     }
 
     return () => {
+      if (onLoaded) video.removeEventListener('loadedmetadata', onLoaded);
+      if (onCanPlay) video.removeEventListener('canplay', onCanPlay);
+      if (onSeeked) video.removeEventListener('seeked', onSeeked);
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -785,7 +931,7 @@ export function VideoPlayer({
   useEffect(() => {
     if (!playing) return;
     const id = window.setInterval(() => {
-      persistProgress();
+      void persistProgress();
     }, 5000);
     return () => window.clearInterval(id);
   }, [playing, persistProgress]);
@@ -793,10 +939,31 @@ export function VideoPlayer({
   // Save on unmount
   useEffect(() => {
     return () => {
-      persistProgress();
+      void persistProgress();
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     };
   }, [persistProgress]);
+
+  // Poll live proxy Turbo/HLS throughput stats while HUD is open or buffering
+  useEffect(() => {
+    const base = sessionBaseRef.current;
+    if (!base || (!hudVisible && !loadingStream && playing)) return;
+    let cancelled = false;
+    const poll = () => {
+      fetch(`${base}/stats`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((snap: StreamStatsSnapshot | null) => {
+          if (!cancelled && snap) setStreamStats(snap);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const id = window.setInterval(poll, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [streamSrc, hudVisible, loadingStream, playing]);
 
   // Fullscreen listener
   useEffect(() => {
@@ -831,18 +998,22 @@ export function VideoPlayer({
     if (maxEnd === 0) {
       maxEnd = buf.end(buf.length - 1);
     }
-    const dur = Number.isFinite(video.duration) ? video.duration : 0;
-    if (Math.abs(maxEnd - bufferedEndRef.current) >= 0.5 || (dur > 0 && maxEnd >= dur)) {
-      bufferedEndRef.current = maxEnd;
-      setBufferedEnd(maxEnd);
+    const absEnd = (isRemuxActiveRef.current ? remuxOffsetRef.current : 0) + maxEnd;
+    const dur = Number.isFinite(video.duration) && video.duration > 0
+      ? video.duration
+      : probedMedia?.durationSecs ?? 0;
+    if (Math.abs(absEnd - bufferedEndRef.current) >= 0.5 || (dur > 0 && absEnd >= dur)) {
+      bufferedEndRef.current = absEnd;
+      setBufferedEnd(absEnd);
     }
-  }, []);
+  }, [probedMedia?.durationSecs]);
 
   const switchRemuxStream = useCallback(
     (audioIdx: number, seekPosSecs: number) => {
       const directBase = directSessionBaseRef.current;
       if (!directBase) return false;
       const clampedStart = Math.max(0, seekPosSecs);
+      initialSeekAppliedRef.current = true;
       setSilentAudioWarning(false);
       setSelectedDirectAudioIdx(audioIdx);
       setRemuxOffsetSecs(clampedStart);
@@ -858,6 +1029,48 @@ export function VideoPlayer({
       return true;
     },
     [],
+  );
+
+  const commitSeekTarget = useCallback(
+    (next: number) => {
+      const video = videoRef.current;
+      if (!video) return;
+      initialSeekAppliedRef.current = true;
+      if (isRemuxActiveRef.current && directSessionBaseRef.current) {
+        switchRemuxStream(selectedDirectAudioIdx, next);
+      } else {
+        video.currentTime = next;
+        lastTimeUpdateRef.current = performance.now();
+        currentTimeRef.current = next;
+        setCurrentTime(next);
+        updateSubtitleOverlay(next);
+      }
+      if (
+        wt.connected &&
+        (wt.isHost || wt.allowGuestControl) &&
+        performance.now() > suppressBroadcastUntilRef.current
+      ) {
+        wt.broadcastSync({
+          action: 'seek',
+          playing: !video.paused,
+          positionSecs: next,
+          playbackRate: playbackRateRef.current,
+        });
+      }
+      revealHud();
+    },
+    [revealHud, selectedDirectAudioIdx, switchRemuxStream, updateSubtitleOverlay, wt],
+  );
+
+  const commitPendingScrub = useCallback(
+    (explicitTarget?: number) => {
+      const target = explicitTarget ?? scrubTimeRef.current;
+      if (target === null || !Number.isFinite(target)) return;
+      scrubTimeRef.current = null;
+      setScrubTime(null);
+      commitSeekTarget(Math.max(0, target));
+    },
+    [commitSeekTarget],
   );
 
   const seekBy = useCallback(
@@ -997,8 +1210,8 @@ export function VideoPlayer({
     revealHud();
   }, [revealHud]);
 
-  const handleClose = useCallback(() => {
-    persistProgress();
+  const handleClose = useCallback(async () => {
+    await persistProgress();
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
@@ -1277,9 +1490,19 @@ export function VideoPlayer({
           onProgress={(e) => syncBuffered(e.currentTarget)}
           onTimeUpdate={(e) => {
             const video = e.currentTarget;
+            const rawTime = video.currentTime;
+            // Guard against initial 0.0s ticks overwriting our saved Resume timestamp before seek completes
+            if (
+              !isRemuxActiveRef.current &&
+              !initialSeekAppliedRef.current &&
+              (session.startSecs ?? 0) > 1 &&
+              rawTime < 1
+            ) {
+              return;
+            }
             const t = isRemuxActiveRef.current
-              ? remuxOffsetRef.current + video.currentTime
-              : video.currentTime;
+              ? remuxOffsetRef.current + rawTime
+              : rawTime;
             currentTimeRef.current = t;
             updateSubtitleOverlay(t);
 
@@ -1337,7 +1560,9 @@ export function VideoPlayer({
             if (Number.isFinite(rawDur) && rawDur > 0) {
               setDuration(rawDur);
             } else if (probedMedia?.durationSecs && probedMedia.durationSecs > 0) {
-              setDuration(probedMedia.durationSecs);
+              setDuration((prev) =>
+                Number.isFinite(prev) && prev > 0 ? prev : probedMedia.durationSecs!,
+              );
             }
           }}
           onWaiting={() => setLoadingStream(true)}
@@ -1527,6 +1752,28 @@ export function VideoPlayer({
         </div>
 
         <div className="flex items-center gap-2">
+          {streamStats && streamStats.throughputBps > 0 && (
+            <div
+              title={`Engine: ${streamStats.activeProfile} (${streamStats.workers}x connections) · DNS: ${streamStats.dohProvider}`}
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/75 px-3 py-1.5 text-[11px] font-medium text-slate-200"
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  streamStats.activeProfile === 'turbo'
+                    ? 'bg-emerald-400'
+                    : streamStats.activeProfile === 'saver'
+                    ? 'bg-amber-400'
+                    : 'bg-sky-400'
+                }`}
+              />
+              <span>{formatBandwidthRate(streamStats.throughputBps)}</span>
+              <span className="text-slate-400">
+                {streamStats.turboActive
+                  ? `${streamStats.workers}x ${streamStats.activeProfile === 'turbo' ? 'Turbo' : streamStats.activeProfile}`
+                  : streamStats.activeProfile}
+              </span>
+            </div>
+          )}
           {wt.connected && (
             <button
               type="button"
@@ -1570,63 +1817,69 @@ export function VideoPlayer({
         }`}
       >
         {/* Seek Bar */}
-        <div className="mb-3 flex items-center gap-3">
-          <span className="w-12 text-right font-mono text-xs text-slate-200">
-            {formatDuration(currentTime)}
-          </span>
-          <div className="relative flex h-5 flex-1 items-center">
-            <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-white/20">
-              <div
-                className="h-full rounded-full bg-white/35 transition-[width] duration-200"
-                style={{
-                  width: `${duration > 0 ? Math.min(100, Math.max(0, (bufferedEnd / duration) * 100)) : 0}%`,
-                }}
-              />
+        {(() => {
+          const effectiveDuration =
+            Number.isFinite(duration) && duration > 0
+              ? duration
+              : probedMedia?.durationSecs && probedMedia.durationSecs > 0
+              ? probedMedia.durationSecs
+              : 0;
+          const displayedTime = scrubTime ?? currentTime;
+          const progressPct =
+            effectiveDuration > 0
+              ? Math.min(100, Math.max(0, (displayedTime / effectiveDuration) * 100))
+              : 0;
+          const bufferedPct =
+            effectiveDuration > 0
+              ? Math.min(100, Math.max(0, (bufferedEnd / effectiveDuration) * 100))
+              : 0;
+
+          return (
+            <div className="mb-3 flex items-center gap-3">
+              <span className="w-14 text-right font-mono text-xs text-slate-200">
+                {formatDuration(displayedTime)}
+              </span>
+              <div className="relative flex h-5 flex-1 items-center">
+                <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-white/20">
+                  <div
+                    className="h-full rounded-full bg-white/35 transition-[width] duration-200"
+                    style={{ width: `${bufferedPct}%` }}
+                  />
+                </div>
+                <div
+                  className="pointer-events-none absolute left-0 h-1.5 rounded-full bg-[#F5B82E]"
+                  style={{ width: `${progressPct}%` }}
+                />
+                <input
+                  type="range"
+                  min={0}
+                  max={effectiveDuration > 0 ? effectiveDuration : 100}
+                  step={0.5}
+                  disabled={effectiveDuration <= 0}
+                  value={
+                    effectiveDuration > 0
+                      ? Math.min(displayedTime, effectiveDuration)
+                      : 0
+                  }
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    scrubTimeRef.current = next;
+                    setScrubTime(next);
+                    revealHud();
+                  }}
+                  onPointerUp={() => commitPendingScrub()}
+                  onMouseUp={() => commitPendingScrub()}
+                  onTouchEnd={() => commitPendingScrub()}
+                  onKeyUp={() => commitPendingScrub()}
+                  className="relative z-10 h-4 w-full cursor-pointer appearance-none bg-transparent disabled:cursor-not-allowed [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#F5B82E] [&::-webkit-slider-thumb]:shadow [&::-webkit-slider-thumb]:transition-transform hover:[&::-webkit-slider-thumb]:scale-125"
+                />
+              </div>
+              <span className="w-14 font-mono text-xs text-slate-400">
+                {effectiveDuration > 0 ? formatDuration(effectiveDuration) : '--:--'}
+              </span>
             </div>
-            <div
-              className="pointer-events-none absolute left-0 h-1.5 rounded-full bg-[#F5B82E]"
-              style={{
-                width: `${duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0}%`,
-              }}
-            />
-            <input
-              type="range"
-              min={0}
-              max={duration > 0 ? duration : 100}
-              step={0.5}
-              value={Math.min(currentTime, duration || 100)}
-              onChange={(e) => {
-                const next = Number(e.target.value);
-                if (isRemuxActiveRef.current && directSessionBaseRef.current) {
-                  switchRemuxStream(selectedDirectAudioIdx, next);
-                } else {
-                  if (videoRef.current) videoRef.current.currentTime = next;
-                  lastTimeUpdateRef.current = performance.now();
-                  currentTimeRef.current = next;
-                  setCurrentTime(next);
-                  updateSubtitleOverlay(next);
-                }
-                if (
-                  wt.connected &&
-                  (wt.isHost || wt.allowGuestControl) &&
-                  performance.now() > suppressBroadcastUntilRef.current
-                ) {
-                  wt.broadcastSync({
-                    action: 'seek',
-                    playing: !(videoRef.current?.paused ?? true),
-                    positionSecs: next,
-                    playbackRate: playbackRateRef.current,
-                  });
-                }
-                revealHud();
-              }}
-              className="relative z-10 h-4 w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#F5B82E] [&::-webkit-slider-thumb]:shadow [&::-webkit-slider-thumb]:transition-transform hover:[&::-webkit-slider-thumb]:scale-125"
-            />
-          </div>
-          <span className="w-12 font-mono text-xs text-slate-400">
-            {formatDuration(duration)}
-          </span>
-        </div>
+          );
+        })()}
 
         {/* Control Buttons */}
         <div className="flex flex-wrap items-center justify-between gap-3">

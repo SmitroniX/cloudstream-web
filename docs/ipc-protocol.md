@@ -359,6 +359,7 @@ Error Response (1 line JSON + `\n`):
   "concurrentSearchLimit": 6,
 
   "dnsProvider": "system",
+  "streamPerformanceMode": "auto",
   "customUserAgent": null,
   "httpProxyUrl": null,
   "allowInsecureSsl": false,
@@ -381,6 +382,7 @@ Enum values:
 - `subtitleFontFamily`: `"sans"` | `"serif"` | `"mono"`
 - `subtitleEdgeStyle`: `"shadow"` | `"outline"` | `"none"`
 - `dnsProvider`: `"system"` | `"cloudflare"` | `"google"` | `"adguard"` | `"quad9"`
+- `streamPerformanceMode`: `"auto"` | `"turbo"` | `"saver"`
 - `downloadFormat`: `"mp4"` | `"ts"`
 
 ### `SuggestedRepo`

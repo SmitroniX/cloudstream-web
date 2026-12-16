@@ -387,7 +387,7 @@ async fn test_proxy_network_config_custom_user_agent() {
         }
     });
 
-    let proxy = ProxyServer::start_with_config(Some("CustomAgent/1.0".into()), None, true)
+    let proxy = ProxyServer::start_with_config(Some("CustomAgent/1.0".into()), None, true, None, None)
         .await
         .unwrap();
     let client = reqwest::Client::new();
@@ -397,7 +397,7 @@ async fn test_proxy_network_config_custom_user_agent() {
     assert_eq!(resp1.status().as_u16(), 200);
 
     proxy
-        .configure_network(Some("UpdatedAgent/2.0".into()), None, false)
+        .configure_network(Some("UpdatedAgent/2.0".into()), None, false, None, None)
         .unwrap();
     let resp2 = client.get(&img_url).send().await.unwrap();
     assert_eq!(resp2.status().as_u16(), 200);
@@ -568,4 +568,248 @@ fn test_media_probe_codec_and_dual_audio_4k_parsing() {
     assert_eq!(parsed.audio_tracks[0].language.as_deref(), Some("hin"));
     assert_eq!(parsed.audio_tracks[1].language.as_deref(), Some("eng"));
     assert!(!parsed.audio_tracks[0].browser_supported);
+}
+
+#[test]
+fn test_doh_json_parser_and_provider_mapping() {
+    use cs_proxy::doh::{parse_doh_json_answers, DohProvider};
+
+    assert_eq!(DohProvider::from_str_lossy("cloudflare"), DohProvider::Cloudflare);
+    assert_eq!(DohProvider::from_str_lossy("1.1.1.1"), DohProvider::Cloudflare);
+    assert_eq!(DohProvider::from_str_lossy("google"), DohProvider::Google);
+    assert_eq!(DohProvider::from_str_lossy("adguard"), DohProvider::Adguard);
+    assert_eq!(DohProvider::from_str_lossy("quad9"), DohProvider::Quad9);
+    assert_eq!(DohProvider::from_str_lossy("system"), DohProvider::System);
+
+    let cf_json = r#"{
+        "Status": 0,
+        "Answer": [
+            { "name": "cdn.example.", "type": 5, "TTL": 30, "data": "alias.cdn.example." },
+            { "name": "alias.cdn.example.", "type": 1, "TTL": 120, "data": "104.21.10.5" },
+            { "name": "alias.cdn.example.", "type": 28, "TTL": 20, "data": "2606:4700:3030::6815:a05" }
+        ]
+    }"#;
+
+    let (ips, ttl) = parse_doh_json_answers(cf_json);
+    assert_eq!(ips.len(), 2);
+    assert_eq!(ips[0].to_string(), "104.21.10.5");
+    assert_eq!(ips[1].to_string(), "2606:4700:3030::6815:a05");
+    // TTL clamps minimum to 60s
+    assert_eq!(ttl, 60);
+}
+
+#[tokio::test]
+async fn test_turbo_parallel_range_prefetch_and_seek() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const TOTAL_SIZE: usize = 6 * 1024 * 1024; // 6 MiB (>= 4 MiB threshold)
+    let payload: Arc<Vec<u8>> = Arc::new((0..TOTAL_SIZE).map(|i| ((i * 31) & 0xFF) as u8).collect());
+    let range_requests = Arc::new(AtomicUsize::new(0));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+    let payload_srv = Arc::clone(&payload);
+    let hits_srv = Arc::clone(&range_requests);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let data = Arc::clone(&payload_srv);
+            let hits = Arc::clone(&hits_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let range_line = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                    .and_then(|l| l.split_once(':'))
+                    .map(|(_, v)| v.trim().to_string());
+
+                if let Some(rng) = range_line {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let spec = rng.strip_prefix("bytes=").unwrap_or("");
+                    let (s_str, e_str) = spec.split_once('-').unwrap_or(("0", ""));
+                    let start: usize = s_str.parse().unwrap_or(0);
+                    let end: usize = if e_str.is_empty() {
+                        data.len() - 1
+                    } else {
+                        e_str.parse().unwrap_or(data.len() - 1).min(data.len() - 1)
+                    };
+                    let slice = &data[start..=end];
+                    let hdr = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                        start,
+                        end,
+                        data.len(),
+                        slice.len()
+                    );
+                    let _ = socket.write_all(hdr.as_bytes()).await;
+                    let _ = socket.write_all(slice).await;
+                } else {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                        data.len()
+                    );
+                    let _ = socket.write_all(hdr.as_bytes()).await;
+                    let _ = socket.write_all(&data).await;
+                }
+            });
+        }
+    });
+
+    let proxy = ProxyServer::start_with_config(
+        None,
+        None,
+        false,
+        Some("system".to_string()),
+        Some("turbo".to_string()),
+    )
+    .await
+    .unwrap();
+    let direct_url = proxy.register_stream_with_kind(
+        format!("{base_url}/movie.mp4"),
+        None,
+        HashMap::new(),
+        Some("video"),
+    );
+    let stats_url = direct_url.replace("/direct", "/stats");
+
+    let client = reqwest::Client::new();
+
+    // 1. Initial slice at byte 0..65535
+    let r1 = client
+        .get(&direct_url)
+        .header(RANGE, "bytes=0-65535")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    let b1 = r1.bytes().await.unwrap();
+    assert_eq!(b1.len(), 65536);
+    assert_eq!(&b1[..], &payload[0..65536]);
+
+    // Allow background prefetch workers to warm the next 2 MiB chunks
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+
+    // 2. Jump into middle of file (crosses chunk 1 -> chunk 2 boundary)
+    let r2 = client
+        .get(&direct_url)
+        .header(RANGE, "bytes=3900000-4300000")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    let b2 = r2.bytes().await.unwrap();
+    assert_eq!(&b2[..], &payload[3_900_000..=4_300_000]);
+
+    // 3. Jump near end
+    let tail_start = TOTAL_SIZE - 4096;
+    let r3 = client
+        .get(&direct_url)
+        .header(RANGE, format!("bytes={tail_start}-"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    let b3 = r3.bytes().await.unwrap();
+    assert_eq!(&b3[..], &payload[tail_start..]);
+
+    // 4. Verify live stats snapshot reports Turbo active with total size
+    let stats: cs_proxy::StreamStatsSnapshot = client
+        .get(&stats_url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(stats.turbo_active);
+    assert_eq!(stats.total_bytes, Some(TOTAL_SIZE as u64));
+    assert_eq!(stats.mode, "turbo");
+    assert!(range_requests.load(Ordering::SeqCst) >= 3);
+}
+
+#[tokio::test]
+async fn test_hls_segment_prefetch_cache() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let seg0_hits = Arc::new(AtomicUsize::new(0));
+    let seg1_hits = Arc::new(AtomicUsize::new(0));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+    let s0_cnt = Arc::clone(&seg0_hits);
+    let s1_cnt = Arc::clone(&seg1_hits);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let c0 = Arc::clone(&s0_cnt);
+            let c1 = Arc::clone(&s1_cnt);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                let path = first.split_whitespace().nth(1).unwrap_or("");
+
+                if path == "/media.m3u8" {
+                    let body = "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:4.0,\nseg0.ts\n#EXTINF:4.0,\nseg1.ts\n#EXT-X-ENDLIST\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                } else if path == "/seg0.ts" {
+                    c0.fetch_add(1, Ordering::SeqCst);
+                    let body = b"SEGMENT_ZERO_DATA";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                } else if path == "/seg1.ts" {
+                    c1.fetch_add(1, Ordering::SeqCst);
+                    let body = b"SEGMENT_ONE_DATA";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                }
+            });
+        }
+    });
+
+    let proxy = ProxyServer::start().await.unwrap();
+    let m3u8_url = proxy.register_stream(format!("{base_url}/media.m3u8"), None, HashMap::new());
+    let client = reqwest::Client::new();
+
+    let playlist = client.get(&m3u8_url).send().await.unwrap().text().await.unwrap();
+    // Wait briefly so playlist pre-warming fetches seg0.ts & seg1.ts into RAM
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let seg_urls: Vec<&str> = playlist
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .collect();
+    assert_eq!(seg_urls.len(), 2);
+
+    let b0 = client.get(seg_urls[0]).send().await.unwrap().bytes().await.unwrap();
+    let b1 = client.get(seg_urls[1]).send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(&b0[..], b"SEGMENT_ZERO_DATA");
+    assert_eq!(&b1[..], b"SEGMENT_ONE_DATA");
+    // Each segment was fetched upstream only once thanks to HLS RAM prefetch cache
+    assert_eq!(seg0_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(seg1_hits.load(Ordering::SeqCst), 1);
 }

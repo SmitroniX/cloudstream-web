@@ -1,6 +1,8 @@
-use crate::m3u8::{decode_url_b64, encode_url_b64, rewrite_m3u8};
+use crate::doh::{DohProvider, DohResolver};
+use crate::m3u8::{decode_url_b64, encode_url_b64, extract_media_segment_urls, rewrite_m3u8};
 use crate::media_probe::{probe_stream_media, spawn_audio_remux_body, StreamMediaInfo};
 use crate::subtitle::to_webvtt;
+use crate::turbo_stream::{StreamPerformanceMode, StreamStatsSnapshot, TurboPrefetcher};
 use crate::watch_together::{
     generate_room_code, handle_watch_together_ws, WatchTogetherHostInfo, WatchTogetherHub,
 };
@@ -16,20 +18,90 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use axum::Router;
+use bytes::Bytes;
 use dashmap::DashMap;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Arc, RwLock};
-use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use std::time::Instant;
+use tokio::sync::{oneshot, Mutex as AsyncMutex, OnceCell};
 use url::Url;
 use uuid::Uuid;
+
+const MAX_HLS_CACHE_ITEMS: usize = 8;
+const MAX_HLS_CACHE_BYTES: usize = 24 * 1024 * 1024;
+const MAX_HLS_SINGLE_SEGMENT_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone)]
+struct CachedHlsSegment {
+    content_type: HeaderValue,
+    bytes: Bytes,
+}
+
+struct HlsSegmentCache {
+    items: VecDeque<(String, CachedHlsSegment)>,
+    total_bytes: usize,
+    in_flight: HashSet<String>,
+    ewma_bps: f64,
+    hits: u64,
+    misses: u64,
+}
+
+impl HlsSegmentCache {
+    fn new() -> Self {
+        Self {
+            items: VecDeque::new(),
+            total_bytes: 0,
+            in_flight: HashSet::new(),
+            ewma_bps: 0.0,
+            hits: 0,
+            misses: 0,
+        }
+    }
+
+    fn get(&self, url: &str) -> Option<CachedHlsSegment> {
+        self.items
+            .iter()
+            .find(|(k, _)| k == url)
+            .map(|(_, v)| v.clone())
+    }
+
+    fn contains_or_loading(&self, url: &str) -> bool {
+        self.in_flight.contains(url) || self.items.iter().any(|(k, _)| k == url)
+    }
+
+    fn insert(&mut self, url: String, seg: CachedHlsSegment) {
+        self.in_flight.remove(&url);
+        if self.items.iter().any(|(k, _)| k == &url) {
+            return;
+        }
+        let seg_len = seg.bytes.len();
+        if seg_len > MAX_HLS_SINGLE_SEGMENT_BYTES {
+            return;
+        }
+        self.total_bytes += seg_len;
+        self.items.push_back((url, seg));
+        while self.items.len() > MAX_HLS_CACHE_ITEMS || self.total_bytes > MAX_HLS_CACHE_BYTES {
+            if let Some((_, popped)) = self.items.pop_front() {
+                self.total_bytes = self.total_bytes.saturating_sub(popped.bytes.len());
+            } else {
+                break;
+            }
+        }
+    }
+}
 
 #[derive(Clone)]
 struct StreamSession {
     url: String,
     referer: Option<String>,
     headers: HashMap<String, String>,
+    is_hls: bool,
+    turbo: Arc<TurboPrefetcher>,
+    hls_segments: Arc<RwLock<Vec<String>>>,
+    hls_cache: Arc<AsyncMutex<HlsSegmentCache>>,
+    probed_info: Arc<OnceCell<StreamMediaInfo>>,
 }
 
 #[derive(Clone)]
@@ -41,6 +113,8 @@ struct SubtitleSession {
 #[derive(Clone)]
 struct ProxyState {
     client: Arc<RwLock<reqwest::Client>>,
+    doh_provider: Arc<RwLock<DohProvider>>,
+    perf_mode: Arc<RwLock<StreamPerformanceMode>>,
     base_url: String,
     streams: Arc<DashMap<String, StreamSession>>,
     subtitles: Arc<DashMap<String, SubtitleSession>>,
@@ -53,6 +127,20 @@ impl ProxyState {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    fn current_doh(&self) -> DohProvider {
+        *self
+            .doh_provider
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn current_perf_mode(&self) -> StreamPerformanceMode {
+        *self
+            .perf_mode
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -82,14 +170,17 @@ struct ImageQuery {
 impl ProxyServer {
     /// Start the local HTTP streaming/HLS/subtitle/image proxy strictly on `127.0.0.1:0`.
     pub async fn start() -> Result<Self> {
-        Self::start_with_config(None, None, false).await
+        Self::start_with_config(None, None, false, None, None).await
     }
 
-    /// Start the local HTTP proxy with optional custom User-Agent, HTTP proxy URL, and TLS relaxation.
+    /// Start the local HTTP proxy with optional User-Agent, HTTP proxy, TLS relaxation,
+    /// DNS-over-HTTPS provider, and streaming acceleration mode.
     pub async fn start_with_config(
         custom_user_agent: Option<String>,
         http_proxy_url: Option<String>,
         allow_insecure_ssl: bool,
+        dns_provider: Option<String>,
+        stream_performance_mode: Option<String>,
     ) -> Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -97,14 +188,26 @@ impl ProxyServer {
         let addr: SocketAddr = listener.local_addr()?;
         let base_url = format!("http://127.0.0.1:{}", addr.port());
 
+        let doh = dns_provider
+            .as_deref()
+            .map(DohProvider::from_str_lossy)
+            .unwrap_or(DohProvider::System);
+        let perf_mode = stream_performance_mode
+            .as_deref()
+            .map(StreamPerformanceMode::from_str_lossy)
+            .unwrap_or(StreamPerformanceMode::Auto);
+
         let client = build_proxy_client(
             custom_user_agent.as_deref(),
             http_proxy_url.as_deref(),
             allow_insecure_ssl,
+            doh,
         )?;
 
         let state = ProxyState {
             client: Arc::new(RwLock::new(client)),
+            doh_provider: Arc::new(RwLock::new(doh)),
+            perf_mode: Arc::new(RwLock::new(perf_mode)),
             base_url,
             streams: Arc::new(DashMap::new()),
             subtitles: Arc::new(DashMap::new()),
@@ -132,29 +235,97 @@ impl ProxyServer {
         })
     }
 
-    /// Hot-update the upstream HTTP client configuration (User-Agent, HTTP proxy, insecure SSL).
+    /// Hot-update the upstream HTTP client, DoH provider, and streaming acceleration mode.
     pub fn configure_network(
         &self,
         custom_user_agent: Option<String>,
         http_proxy_url: Option<String>,
         allow_insecure_ssl: bool,
+        dns_provider: Option<String>,
+        stream_performance_mode: Option<String>,
     ) -> Result<()> {
+        let doh = dns_provider
+            .as_deref()
+            .map(DohProvider::from_str_lossy)
+            .unwrap_or(DohProvider::System);
+        let perf_mode = stream_performance_mode
+            .as_deref()
+            .map(StreamPerformanceMode::from_str_lossy)
+            .unwrap_or(StreamPerformanceMode::Auto);
+
         let new_client = build_proxy_client(
             custom_user_agent.as_deref(),
             http_proxy_url.as_deref(),
             allow_insecure_ssl,
+            doh,
         )?;
-        let mut guard = self
-            .state
-            .client
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = new_client;
+        {
+            let mut guard = self
+                .state
+                .client
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = new_client;
+        }
+        {
+            let mut guard = self
+                .state
+                .doh_provider
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = doh;
+        }
+        {
+            let mut guard = self
+                .state
+                .perf_mode
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = perf_mode;
+        }
         Ok(())
     }
 
     pub fn base_url(&self) -> String {
         self.state.base_url.clone()
+    }
+
+    fn insert_stream_session(
+        &self,
+        url: String,
+        referer: Option<String>,
+        headers: HashMap<String, String>,
+        link_type: Option<&str>,
+    ) -> (String, bool) {
+        let session_id = Uuid::new_v4().to_string();
+        let is_hls = link_type
+            .map(|lt| lt.eq_ignore_ascii_case("m3u8") || lt.eq_ignore_ascii_case("hls"))
+            .unwrap_or(false)
+            || is_hls_url(&url);
+
+        let turbo = TurboPrefetcher::new(
+            url.clone(),
+            referer.clone(),
+            headers.clone(),
+            Arc::clone(&self.state.client),
+            Arc::clone(&self.state.perf_mode),
+        );
+
+        self.state.streams.insert(
+            session_id.clone(),
+            StreamSession {
+                url,
+                referer,
+                headers,
+                is_hls,
+                turbo,
+                hls_segments: Arc::new(RwLock::new(Vec::new())),
+                hls_cache: Arc::new(AsyncMutex::new(HlsSegmentCache::new())),
+                probed_info: Arc::new(OnceCell::new()),
+            },
+        );
+
+        (session_id, is_hls)
     }
 
     pub fn register_stream(
@@ -173,19 +344,7 @@ impl ProxyServer {
         headers: HashMap<String, String>,
         link_type: Option<&str>,
     ) -> String {
-        let session_id = Uuid::new_v4().to_string();
-        let is_hls = link_type
-            .map(|lt| lt.eq_ignore_ascii_case("m3u8") || lt.eq_ignore_ascii_case("hls"))
-            .unwrap_or(false)
-            || is_hls_url(&url);
-        self.state.streams.insert(
-            session_id.clone(),
-            StreamSession {
-                url,
-                referer,
-                headers,
-            },
-        );
+        let (session_id, is_hls) = self.insert_stream_session(url, referer, headers, link_type);
         if is_hls {
             format!("{}/stream/{}/index.m3u8", self.state.base_url, session_id)
         } else {
@@ -208,6 +367,8 @@ impl ProxyServer {
         let lan_host = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
         let lan_state = ProxyState {
             client: Arc::clone(&self.state.client),
+            doh_provider: Arc::clone(&self.state.doh_provider),
+            perf_mode: Arc::clone(&self.state.perf_mode),
             base_url: format!("http://{lan_host}:{port}"),
             streams: Arc::clone(&self.state.streams),
             subtitles: Arc::clone(&self.state.subtitles),
@@ -241,20 +402,7 @@ impl ProxyServer {
     ) -> Result<String> {
         let port = self.ensure_lan_server().await?;
         let lan_host = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
-        let session_id = Uuid::new_v4().to_string();
-        let is_hls = link_type
-            .map(|lt| lt.eq_ignore_ascii_case("m3u8") || lt.eq_ignore_ascii_case("hls"))
-            .unwrap_or(false)
-            || is_hls_url(&url);
-
-        self.state.streams.insert(
-            session_id.clone(),
-            StreamSession {
-                url,
-                referer,
-                headers,
-            },
-        );
+        let (session_id, is_hls) = self.insert_stream_session(url, referer, headers, link_type);
 
         let base = format!("http://{lan_host}:{port}");
         if is_hls {
@@ -336,11 +484,27 @@ fn build_proxy_router(state: ProxyState) -> Router {
         .route("/stream/{session_id}/playlist", any(handle_playlist))
         .route("/stream/{session_id}/segment", any(handle_segment))
         .route("/stream/{session_id}/direct", any(handle_direct))
-        .route("/stream/{session_id}/tracks", get(handle_tracks).options(handle_cors_preflight))
-        .route("/stream/{session_id}/remux", get(handle_remux).options(handle_cors_preflight))
-        .route("/subtitle/{sub_id}", get(handle_subtitle).options(handle_cors_preflight))
+        .route(
+            "/stream/{session_id}/tracks",
+            get(handle_tracks).options(handle_cors_preflight),
+        )
+        .route(
+            "/stream/{session_id}/remux",
+            get(handle_remux).options(handle_cors_preflight),
+        )
+        .route(
+            "/stream/{session_id}/stats",
+            get(handle_stats).options(handle_cors_preflight),
+        )
+        .route(
+            "/subtitle/{sub_id}",
+            get(handle_subtitle).options(handle_cors_preflight),
+        )
         .route("/image", get(handle_image).options(handle_cors_preflight))
-        .route("/ws/watch-together/{room_code}", get(ws_watch_together_handler))
+        .route(
+            "/ws/watch-together/{room_code}",
+            get(ws_watch_together_handler),
+        )
         .with_state(state)
 }
 
@@ -411,6 +575,19 @@ async fn handle_playlist(
     };
 
     let base_parsed = final_url;
+    let segments = extract_media_segment_urls(&body_text, &base_parsed);
+    if !segments.is_empty() {
+        {
+            let mut guard = session
+                .hls_segments
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = segments;
+        }
+        let lookahead = hls_lookahead_count(state.current_perf_mode());
+        schedule_hls_prefetch(&state, &session, 0, lookahead).await;
+    }
+
     let rewritten = rewrite_m3u8(&body_text, &base_parsed, &state.base_url, &session_id);
 
     let mut resp = Response::new(Body::from(rewritten));
@@ -421,6 +598,96 @@ async fn handle_playlist(
     );
     apply_cors_headers(resp.headers_mut());
     resp
+}
+
+fn hls_lookahead_count(mode: StreamPerformanceMode) -> usize {
+    match mode {
+        StreamPerformanceMode::Turbo => 3,
+        StreamPerformanceMode::Auto => 2,
+        StreamPerformanceMode::Saver => 1,
+    }
+}
+
+async fn schedule_hls_prefetch(
+    state: &ProxyState,
+    session: &StreamSession,
+    start_idx: usize,
+    count: usize,
+) {
+    if count == 0 {
+        return;
+    }
+    let targets: Vec<String> = {
+        let list = session
+            .hls_segments
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        list.iter()
+            .skip(start_idx)
+            .take(count)
+            .cloned()
+            .collect()
+    };
+    if targets.is_empty() {
+        return;
+    }
+
+    let mut queued = Vec::new();
+    {
+        let mut cache = session.hls_cache.lock().await;
+        for url in targets {
+            if !cache.contains_or_loading(&url) {
+                cache.in_flight.insert(url.clone());
+                queued.push(url);
+            }
+        }
+    }
+
+    for seg_url in queued {
+        let client = state.http_client();
+        let headers = session.headers.clone();
+        let referer = session.referer.clone();
+        let cache_arc = Arc::clone(&session.hls_cache);
+
+        tokio::spawn(async move {
+            let started = Instant::now();
+            let req_headers = build_upstream_headers(&headers, referer.as_deref(), None);
+            let fetched = match client.get(&seg_url).headers(req_headers).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let ct = resp
+                        .headers()
+                        .get(CONTENT_TYPE)
+                        .cloned()
+                        .unwrap_or_else(|| HeaderValue::from_static("video/mp2t"));
+                    let content_len = resp.content_length().unwrap_or(0);
+                    if content_len > MAX_HLS_SINGLE_SEGMENT_BYTES as u64 {
+                        None
+                    } else {
+                        match resp.bytes().await {
+                            Ok(bytes) if bytes.len() <= MAX_HLS_SINGLE_SEGMENT_BYTES => {
+                                Some((ct, bytes, started.elapsed().as_secs_f64().max(0.001)))
+                            }
+                            _ => None,
+                        }
+                    }
+                }
+                _ => None,
+            };
+
+            let mut cache = cache_arc.lock().await;
+            if let Some((content_type, bytes, secs)) = fetched {
+                let bps = (bytes.len() as f64) / secs;
+                cache.ewma_bps = if cache.ewma_bps == 0.0 {
+                    bps
+                } else {
+                    0.7 * cache.ewma_bps + 0.3 * bps
+                };
+                cache.insert(seg_url, CachedHlsSegment { content_type, bytes });
+            } else {
+                cache.in_flight.remove(&seg_url);
+            }
+        });
+    }
 }
 
 async fn handle_segment(
@@ -442,6 +709,45 @@ async fn handle_segment(
         return error_response(StatusCode::BAD_REQUEST, "Missing or invalid 'u' query param");
     };
 
+    // Fast path for HLS segment cache hits on plain GET (no Range)
+    if method == Method::GET && !incoming_headers.contains_key(RANGE) {
+        let cached = {
+            let mut cache = session.hls_cache.lock().await;
+            if let Some(hit) = cache.get(&target_url) {
+                cache.hits += 1;
+                Some(hit)
+            } else {
+                cache.misses += 1;
+                None
+            }
+        };
+
+        let next_idx = {
+            let list = session
+                .hls_segments
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            list.iter().position(|u| u == &target_url).map(|i| i + 1)
+        };
+        if let Some(idx) = next_idx {
+            let lookahead = hls_lookahead_count(state.current_perf_mode());
+            schedule_hls_prefetch(&state, &session, idx, lookahead).await;
+        }
+
+        if let Some(seg) = cached {
+            let mut resp = Response::new(Body::from(seg.bytes.clone()));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut().insert(CONTENT_TYPE, seg.content_type);
+            if let Ok(cl) = HeaderValue::from_str(&seg.bytes.len().to_string()) {
+                resp.headers_mut().insert(CONTENT_LENGTH, cl);
+            }
+            resp.headers_mut()
+                .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            apply_cors_headers(resp.headers_mut());
+            return resp;
+        }
+    }
+
     let client = state.http_client();
     proxy_byte_stream(&client, &target_url, &session, &incoming_headers, method).await
 }
@@ -459,6 +765,17 @@ async fn handle_direct(
     let Some(session) = state.streams.get(&session_id).map(|s| s.clone()) else {
         return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
     };
+
+    if method == Method::GET || method == Method::HEAD {
+        let range_str = incoming_headers.get(RANGE).and_then(|v| v.to_str().ok());
+        if let Some(turbo_resp) = session
+            .turbo
+            .serve_range(range_str, method == Method::HEAD)
+            .await
+        {
+            return turbo_resp;
+        }
+    }
 
     let client = state.http_client();
     proxy_byte_stream(
@@ -479,8 +796,27 @@ async fn handle_tracks(
         return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
     };
 
-    let info = probe_stream_media(&session.url, session.referer.as_deref(), &session.headers).await;
-    let body = serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string());
+    let info = session
+        .probed_info
+        .get_or_init(|| async {
+            if session.is_hls {
+                probe_stream_media(
+                    &session.url,
+                    session.referer.as_deref(),
+                    &session.headers,
+                )
+                .await
+            } else {
+                // Probe through local loopback Turbo proxy so ffprobe inherits DoH, proxy,
+                // custom headers, and multi-connection Range prefetching.
+                let local_direct = format!("{}/stream/{}/direct", state.base_url, session_id);
+                let empty_headers = HashMap::new();
+                probe_stream_media(&local_direct, None, &empty_headers).await
+            }
+        })
+        .await;
+
+    let body = serde_json::to_string(info).unwrap_or_else(|_| "{}".to_string());
     let mut resp = Response::new(Body::from(body));
     *resp.status_mut() = StatusCode::OK;
     resp.headers_mut().insert(
@@ -502,10 +838,27 @@ async fn handle_remux(
 
     let audio_idx = query.audio.unwrap_or(0);
     let start_secs = query.start.unwrap_or(0.0).max(0.0);
+
+    let (input_url, referer, headers_owned) = if session.is_hls {
+        (
+            session.url.clone(),
+            session.referer.clone(),
+            session.headers.clone(),
+        )
+    } else {
+        // Pull through local loopback Turbo prefetcher so ffmpeg benefits from
+        // 2x-6x parallel Range workers, DoH DNS, HTTP proxy, and injected headers.
+        (
+            format!("{}/stream/{}/direct", state.base_url, session_id),
+            None,
+            HashMap::new(),
+        )
+    };
+
     let body = match spawn_audio_remux_body(
-        &session.url,
-        session.referer.as_deref(),
-        &session.headers,
+        &input_url,
+        referer.as_deref(),
+        &headers_owned,
         audio_idx,
         start_secs,
     ) {
@@ -517,6 +870,50 @@ async fn handle_remux(
     *resp.status_mut() = StatusCode::OK;
     resp.headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
+    apply_cors_headers(resp.headers_mut());
+    resp
+}
+
+async fn handle_stats(
+    State(state): State<ProxyState>,
+    Path(session_id): Path<String>,
+) -> Response {
+    let Some(session) = state.streams.get(&session_id).map(|s| s.clone()) else {
+        return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
+    };
+
+    let doh_str = state.current_doh().as_str();
+    let snapshot: StreamStatsSnapshot = if session.is_hls {
+        let mode = state.current_perf_mode();
+        let lookahead = hls_lookahead_count(mode);
+        let cache = session.hls_cache.lock().await;
+        StreamStatsSnapshot {
+            mode: mode.as_str().to_string(),
+            active_profile: match mode {
+                StreamPerformanceMode::Turbo => "turbo".to_string(),
+                StreamPerformanceMode::Saver => "saver".to_string(),
+                StreamPerformanceMode::Auto => "hls-adaptive".to_string(),
+            },
+            workers: lookahead,
+            throughput_bps: cache.ewma_bps.round() as u64,
+            buffered_ahead_bytes: cache.total_bytes as u64,
+            total_bytes: None,
+            cache_hits: cache.hits,
+            cache_misses: cache.misses,
+            turbo_active: cache.hits > 0 || cache.total_bytes > 0,
+            doh_provider: doh_str.to_string(),
+        }
+    } else {
+        session.turbo.stats(doh_str).await
+    };
+
+    let body = serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string());
+    let mut resp = Response::new(Body::from(body));
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
     apply_cors_headers(resp.headers_mut());
     resp
 }
@@ -722,12 +1119,17 @@ fn build_proxy_client(
     custom_user_agent: Option<&str>,
     http_proxy_url: Option<&str>,
     allow_insecure_ssl: bool,
+    doh: DohProvider,
 ) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(10))
         .tcp_nodelay(true)
-        .pool_max_idle_per_host(16)
+        .pool_max_idle_per_host(32)
         .connect_timeout(std::time::Duration::from_secs(15));
+
+    if doh != DohProvider::System {
+        builder = builder.dns_resolver(Arc::new(DohResolver::new(doh)));
+    }
 
     if let Some(ua) = custom_user_agent {
         let trimmed = ua.trim();

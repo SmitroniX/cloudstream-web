@@ -244,6 +244,7 @@ export type SubtitleFontFamily = 'sans' | 'serif' | 'mono';
 export type SubtitleEdgeStyle = 'shadow' | 'outline' | 'none';
 export type PosterSize = 'compact' | 'normal' | 'large';
 export type DnsProvider = 'system' | 'cloudflare' | 'google' | 'adguard' | 'quad9';
+export type StreamPerformanceMode = 'auto' | 'turbo' | 'saver';
 export type DownloadFormat = 'mp4' | 'ts';
 
 export interface AppSettings {
@@ -292,6 +293,7 @@ export interface AppSettings {
   concurrentSearchLimit: number;
 
   dnsProvider: DnsProvider;
+  streamPerformanceMode: StreamPerformanceMode;
   customUserAgent?: string | null;
   httpProxyUrl?: string | null;
   allowInsecureSsl: boolean;
@@ -351,6 +353,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   concurrentSearchLimit: 6,
 
   dnsProvider: 'system',
+  streamPerformanceMode: 'auto',
   customUserAgent: null,
   httpProxyUrl: null,
   allowInsecureSsl: false,
@@ -499,4 +502,17 @@ export interface WatchTogetherSyncEvent {
   positionSecs: number;
   playbackRate: number;
   sentAtMs: number;
+}
+
+export interface StreamStatsSnapshot {
+  mode: string;
+  activeProfile: string;
+  workers: number;
+  throughputBps: number;
+  bufferedAheadBytes: number;
+  totalBytes?: number | null;
+  cacheHits: number;
+  cacheMisses: number;
+  turboActive: boolean;
+  dohProvider: string;
 }

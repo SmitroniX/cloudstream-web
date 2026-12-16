@@ -109,6 +109,10 @@ fn default_dns_provider() -> String {
     "system".to_string()
 }
 
+fn default_stream_performance_mode() -> String {
+    "auto".to_string()
+}
+
 fn default_max_concurrent_downloads() -> u32 {
     2
 }
@@ -560,6 +564,8 @@ pub struct AppSettings {
     // Network
     #[serde(default = "default_dns_provider")]
     pub dns_provider: String,
+    #[serde(default = "default_stream_performance_mode")]
+    pub stream_performance_mode: String,
     #[serde(default)]
     pub custom_user_agent: Option<String>,
     #[serde(default)]
@@ -634,6 +640,7 @@ impl Default for AppSettings {
             concurrent_search_limit: default_concurrent_search_limit(),
 
             dns_provider: default_dns_provider(),
+            stream_performance_mode: default_stream_performance_mode(),
             custom_user_agent: None,
             http_proxy_url: None,
             allow_insecure_ssl: false,

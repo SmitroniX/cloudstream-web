@@ -37,6 +37,7 @@ import type {
   SidebarMode,
   StartupTab,
   StorageStats,
+  StreamPerformanceMode,
   SubtitleEdgeStyle,
   SubtitleFontFamily,
   ThemeName,
@@ -1278,6 +1279,61 @@ export function SettingsPage() {
                     <option value="adguard" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">AdGuard DNS</option>
                     <option value="quad9" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Quad9 (9.9.9.9)</option>
                   </select>
+                  <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                    Routes extension APIs and 4K/HLS video hosters over encrypted DoH to bypass ISP DNS blocks and throttling.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="mb-2 block text-xs font-medium text-[var(--text-secondary)]">
+                    Streaming Acceleration Mode
+                  </label>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    {(
+                      [
+                        {
+                          id: 'auto' as StreamPerformanceMode,
+                          label: 'Auto (Adaptive)',
+                          desc: 'Automatically scales 2x–6x parallel connections and buffer ahead to your live internet speed.',
+                        },
+                        {
+                          id: 'turbo' as StreamPerformanceMode,
+                          label: '4K Turbo (6x)',
+                          desc: 'Maximum 6x parallel connections and 56 MB prefetch window for fast 4K streams.',
+                        },
+                        {
+                          id: 'saver' as StreamPerformanceMode,
+                          label: 'Data Saver (2x)',
+                          desc: 'Lightweight 2x connections and 10 MB window for slower or metered networks.',
+                        },
+                      ]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setDraft((p) => ({ ...p, streamPerformanceMode: opt.id }))
+                        }
+                        className={`rounded-2xl border p-3.5 text-left transition-colors ${
+                          draft.streamPerformanceMode === opt.id
+                            ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]'
+                            : 'border-white/[0.06] bg-[var(--bg-stage)] hover:border-white/20'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-white">
+                            {opt.label}
+                          </span>
+                          {draft.streamPerformanceMode === opt.id && (
+                            <Check className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+                          )}
+                        </div>
+                        <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                          {opt.desc}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div>

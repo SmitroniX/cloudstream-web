@@ -2,6 +2,16 @@
 
 All notable changes to **CloudStream Desktop** are documented in this file.
 
+## [0.2.3] - 2026-12-16
+
+### 4K Turbo Streaming Engine, DoH Bypass, Sync & Resume Fixes
+- **Adaptive 4K Turbo Parallel Prefetcher & HLS Cache (`cs-proxy`):** Added multi-connection HTTP Range chunk prefetching (up to 6x parallel connections and 56 MB sliding cache for fast 4K streams, automatically scaling down to 2x / 10 MB for slower connections) plus RAM pre-warming for upcoming HLS segments and a live throughput pill (`/stream/{id}/stats`) in the player HUD.
+- **Encrypted DNS-over-HTTPS (DoH) Bypass for Streams & APIs:** Implemented a native Rust `DohResolver` (Cloudflare, Google, AdGuard, Quad9 over direct IPs) wired directly into `cs-proxy` and extension metadata fetches so ISP DNS blocks and hoster throttling are bypassed transparently.
+- **Streaming Acceleration Mode Setting:** Added **Auto (Adaptive)**, **4K Turbo (6x)**, and **Data Saver (2x)** selector in **Settings → Network & DNS** plus adaptive `hls.js` buffer & frame-drop scaling (`capLevelOnFPSDrop`).
+- **Fixed 4K A/V Desync:** Routed `ffprobe`/`ffmpeg` audio remuxing through the local Turbo proxy with `-noaccurate_seek`, `-fflags +genpts+discardcorrupt`, `-avoid_negative_ts make_zero`, and `aresample=async=1:first_pts=0` so video keyframes and AAC audio stay tightly synced.
+- **Fixed 4K Progress Bar & Drag-to-Scrub:** Resolved `Infinity`/`NaN` duration handling on fragmented MP4 remux streams using probed duration, fixed remux-offset buffer calculation, and debounced seek commits until pointer/touch/key release.
+- **Fixed Resume Playback (Movies & Series):** Guarded initial seek before `canplay`/`MANIFEST_PARSED`, awaited watch-progress persistence on player exit before refreshing watch history, carried resume offset into auto-remux, and added episode-aware `Resume SxEy` primary CTAs on media details.
+
 ## [0.2.2] - 2026-12-16
 
 ### Playback, 4K Audio & Server Fixes

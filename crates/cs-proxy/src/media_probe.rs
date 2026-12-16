@@ -237,6 +237,10 @@ pub async fn probe_stream_media(
     let mut cmd = Command::new(ffprobe_bin);
     cmd.arg("-v")
         .arg("quiet")
+        .arg("-probesize")
+        .arg("10M")
+        .arg("-analyzeduration")
+        .arg("5M")
         .arg("-print_format")
         .arg("json")
         .arg("-show_streams")
@@ -255,7 +259,7 @@ pub async fn probe_stream_media(
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let output = match tokio::time::timeout(Duration::from_secs(12), cmd.output()).await {
+    let output = match tokio::time::timeout(Duration::from_secs(15), cmd.output()).await {
         Ok(Ok(out)) if out.status.success() => out,
         _ => {
             return StreamMediaInfo {
@@ -283,7 +287,15 @@ pub fn spawn_audio_remux_body(
         .context("ffmpeg executable was not found for 4K audio remuxing")?;
 
     let mut cmd = Command::new(ffmpeg_bin);
-    cmd.arg("-hide_banner").arg("-loglevel").arg("error");
+    cmd.arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-fflags")
+        .arg("+genpts+discardcorrupt")
+        .arg("-probesize")
+        .arg("10M")
+        .arg("-analyzeduration")
+        .arg("5M");
 
     if let Some(hdrs) = format_ffmpeg_headers(referer, headers) {
         cmd.arg("-headers").arg(hdrs);
@@ -297,7 +309,11 @@ pub fn spawn_audio_remux_body(
         .arg("4");
 
     if start_secs.is_finite() && start_secs > 0.5 {
-        cmd.arg("-ss").arg(format!("{start_secs:.3}"));
+        // Align stream-copied video and transcoded audio to the exact same IDR keyframe
+        // so 4K MKV/MP4 files with 5-10s GOPs never start with 2-8s A/V desync.
+        cmd.arg("-noaccurate_seek")
+            .arg("-ss")
+            .arg(format!("{start_secs:.3}"));
     }
 
     cmd.arg("-i")
@@ -311,13 +327,23 @@ pub fn spawn_audio_remux_body(
         .arg("-c:a")
         .arg("aac")
         .arg("-b:a")
-        .arg("192k")
+        .arg("256k")
         .arg("-ac")
         .arg("2")
         .arg("-ar")
         .arg("48000")
+        .arg("-af")
+        .arg("aresample=async=1:min_hard_comp=0.100000:first_pts=0")
+        .arg("-avoid_negative_ts")
+        .arg("make_zero")
+        .arg("-muxpreload")
+        .arg("0")
+        .arg("-muxdelay")
+        .arg("0")
+        .arg("-max_muxing_queue_size")
+        .arg("4096")
         .arg("-movflags")
-        .arg("frag_keyframe+empty_moov+default_base_moof+faststart")
+        .arg("frag_keyframe+empty_moov+default_base_moof")
         .arg("-f")
         .arg("mp4")
         .arg("pipe:1")
@@ -336,7 +362,7 @@ pub fn spawn_audio_remux_body(
         .context("Failed to open ffmpeg stdout pipe")?;
 
     let stream = futures_util::stream::unfold(
-        (child, stdout, vec![0u8; 65_536]),
+        (child, stdout, vec![0u8; 131_072]),
         |(mut child, mut stdout, mut buf)| async move {
             match stdout.read(&mut buf).await {
                 Ok(0) => {

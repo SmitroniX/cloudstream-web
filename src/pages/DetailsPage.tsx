@@ -299,6 +299,31 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
     return map;
   }, [watchHistory, apiName, url]);
 
+  const latestTitleProgress = useMemo(() => {
+    let latest: (typeof watchHistory)[number] | null = null;
+    for (const wp of watchHistory) {
+      if (wp.apiName === apiName && wp.mediaUrl === url && wp.positionSecs > 10) {
+        if (!latest || wp.updatedAt > latest.updatedAt) {
+          latest = wp;
+        }
+      }
+    }
+    return latest;
+  }, [watchHistory, apiName, url]);
+
+  const resumeSeriesTarget = useMemo(() => {
+    if (!details || details.episodes.length === 0 || !latestTitleProgress) return null;
+    const idx = details.episodes.findIndex(
+      (ep) => ep.data === latestTitleProgress.episodeData,
+    );
+    if (idx < 0) return null;
+    return {
+      ep: details.episodes[idx],
+      idx,
+      positionSecs: latestTitleProgress.positionSecs,
+    };
+  }, [details, latestTitleProgress]);
+
   const handleBookmarkChange = async (status: LibraryStatus) => {
     if (!details) return;
     setBookmarkBusy(true);
@@ -384,7 +409,15 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
   }
 
   const movieData = details.movieData || (details.episodes.length === 1 ? details.episodes[0].data : null);
-  const movieProg = movieData ? progressMap.get(movieData) : undefined;
+  const movieProg = movieData
+    ? progressMap.get(movieData) ??
+      (latestTitleProgress
+        ? {
+            positionSecs: latestTitleProgress.positionSecs,
+            durationSecs: latestTitleProgress.durationSecs,
+          }
+        : undefined)
+    : undefined;
 
   return (
     <div className="relative h-full overflow-y-auto">
@@ -514,11 +547,21 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                 ) : details.episodes.length > 0 ? (
                   <button
                     type="button"
-                    onClick={() => openEpisodeExtractor(details.episodes[0], 0)}
+                    onClick={() => {
+                      if (resumeSeriesTarget) {
+                        openEpisodeExtractor(resumeSeriesTarget.ep, resumeSeriesTarget.idx);
+                      } else {
+                        openEpisodeExtractor(details.episodes[0], 0);
+                      }
+                    }}
                     className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-6 py-2.5 text-sm font-semibold text-[#14171C] shadow-lg transition-colors hover:bg-[var(--accent-brand-hover)]"
                   >
                     <Play className="h-4 w-4 fill-current" />
-                    Play Episode 1
+                    {resumeSeriesTarget
+                      ? `Resume S${resumeSeriesTarget.ep.season ?? 1}E${
+                          resumeSeriesTarget.ep.episode ?? resumeSeriesTarget.idx + 1
+                        } (${formatDuration(resumeSeriesTarget.positionSecs)})`
+                      : 'Play Episode 1'}
                   </button>
                 ) : null}
 

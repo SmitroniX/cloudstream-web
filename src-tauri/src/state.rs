@@ -8,7 +8,7 @@ use cs_core::downloads::DownloadManager;
 use cs_core::models::{AppSettings, InstalledPlugin, ProviderInfo, RepositoryConfig, RuntimeStatus};
 use cs_core::paths::{normalize_fs_path, AppPaths};
 use cs_core::repo::{RepoManager, DEFAULT_RAGHAV_REPO_URL};
-use cs_proxy::ProxyServer;
+use cs_proxy::{DohProvider, DohResolver, ProxyServer};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Mutex, RwLock};
@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::runtime_extract::{self, ExtractedRuntime};
 
-const DEFAULT_HTTP_USER_AGENT: &str = "CloudStreamDesktop/0.2.2";
+const DEFAULT_HTTP_USER_AGENT: &str = "CloudStreamDesktop/0.2.3";
 
 /// Startup progress state exposed to the frontend via `get_runtime_boot_state`
 /// and `"runtime-status"` events.
@@ -74,6 +74,8 @@ impl AppState {
             settings.custom_user_agent.clone(),
             settings.http_proxy_url.clone(),
             settings.allow_insecure_ssl,
+            Some(settings.dns_provider.clone()),
+            Some(settings.stream_performance_mode.clone()),
         )
         .await
         {
@@ -318,6 +320,8 @@ impl AppState {
             settings.custom_user_agent.clone(),
             settings.http_proxy_url.clone(),
             settings.allow_insecure_ssl,
+            Some(settings.dns_provider.clone()),
+            Some(settings.stream_performance_mode.clone()),
         )?;
         let mut guard = self
             .http_client
@@ -356,13 +360,17 @@ impl AppState {
     ) -> anyhow::Result<()> {
         let network_changed = prev.custom_user_agent != next.custom_user_agent
             || prev.http_proxy_url != next.http_proxy_url
-            || prev.allow_insecure_ssl != next.allow_insecure_ssl;
+            || prev.allow_insecure_ssl != next.allow_insecure_ssl
+            || prev.dns_provider != next.dns_provider
+            || prev.stream_performance_mode != next.stream_performance_mode;
 
         if network_changed {
             self.reconfigure_network(next)?;
         }
 
-        let sidecar_changed = network_changed
+        let sidecar_changed = prev.custom_user_agent != next.custom_user_agent
+            || prev.http_proxy_url != next.http_proxy_url
+            || prev.allow_insecure_ssl != next.allow_insecure_ssl
             || prev.java_path != next.java_path
             || prev.jvm_max_heap_mb != next.jvm_max_heap_mb
             || prev.provider_timeout_secs != next.provider_timeout_secs
@@ -597,6 +605,11 @@ fn build_http_client(settings: &AppSettings) -> anyhow::Result<reqwest::Client> 
     let mut builder = reqwest::Client::builder()
         .user_agent(user_agent)
         .connect_timeout(Duration::from_secs(15));
+
+    let doh = DohProvider::from_str_lossy(&settings.dns_provider);
+    if doh != DohProvider::System {
+        builder = builder.dns_resolver(std::sync::Arc::new(DohResolver::new(doh)));
+    }
 
     if let Some(proxy_url) = settings
         .http_proxy_url

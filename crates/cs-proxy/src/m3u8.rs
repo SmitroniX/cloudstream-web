@@ -87,6 +87,40 @@ pub fn rewrite_m3u8(content: &str, base_url: &Url, proxy_base: &str, session_id:
     out
 }
 
+/// Extracts ordered, resolved non-playlist media segment URLs from an M3U8 media playlist
+/// so the local proxy can prefetch upcoming segments concurrently.
+pub fn extract_media_segment_urls(content: &str, base_url: &Url) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut next_is_variant_playlist = false;
+
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            if trimmed.starts_with("#EXT-X-STREAM-INF") {
+                next_is_variant_playlist = true;
+            }
+            continue;
+        }
+
+        let is_variant = next_is_variant_playlist;
+        next_is_variant_playlist = false;
+        if is_variant {
+            continue;
+        }
+
+        if let Ok(resolved) = base_url.join(trimmed) {
+            if !resolved.path().to_ascii_lowercase().ends_with(".m3u8") {
+                urls.push(resolved.to_string());
+            }
+        }
+    }
+
+    urls
+}
+
 fn rewrite_uri_attribute<F>(line: &str, base_url: &Url, make_proxy_url: F) -> String
 where
     F: Fn(&Url) -> String,
