@@ -222,12 +222,21 @@ class RpcDispatcher(
         val links = Collections.synchronizedList(mutableListOf<ExtractorLink>())
         val subtitles = Collections.synchronizedList(mutableListOf<SubtitleFile>())
 
-        api.loadLinks(
-            data = data,
-            isCasting = false,
-            subtitleCallback = { sub -> subtitles.add(sub) },
-            callback = { link -> links.add(link) }
-        )
+        try {
+            api.loadLinks(
+                data = data,
+                isCasting = false,
+                subtitleCallback = { sub -> subtitles.add(sub) },
+                callback = { link -> links.add(link) }
+            )
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            System.err.println("[RpcDispatcher] loadLinks partial failure on $apiName: ${t.message}")
+            t.printStackTrace(System.err)
+            if (links.isEmpty()) {
+                throw t
+            }
+        }
 
         val linkDtos = synchronized(links) {
             links.distinctBy { Triple(it.url, it.quality, it.name) }.map { it.toStreamLinkDto() }

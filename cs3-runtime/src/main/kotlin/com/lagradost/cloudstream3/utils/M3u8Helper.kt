@@ -24,8 +24,13 @@ class M3u8Helper {
             headers: Map<String, String> = emptyMap(),
             name: String = source
         ): List<ExtractorLink> {
+            val mergedHeaders = if (referer.isNotBlank() && headers.keys.none { it.equals("Referer", ignoreCase = true) }) {
+                headers + ("Referer" to referer)
+            } else {
+                headers
+            }
             return M3u8Helper().m3u8Generation(
-                M3u8Stream(streamUrl, quality, headers),
+                M3u8Stream(streamUrl, quality, mergedHeaders),
                 true
             ).map { s ->
                 val q = s.quality ?: quality ?: Qualities.Unknown.value
@@ -41,19 +46,25 @@ class M3u8Helper {
                 )
             }
         }
-    }
 
-    suspend fun m3u8Generation(
-        m3u8: M3u8Stream,
-        returnThis: Boolean = true
-    ): List<M3u8Stream> {
-        val result = mutableListOf<M3u8Stream>()
-        try {
-            val resp = app.get(m3u8.streamUrl, headers = m3u8.headers)
-            val text = resp.text
-            if (text.contains("#EXT-X-STREAM-INF")) {
-                val lines = text.lines()
+        internal fun parseMasterPlaylist(
+            masterUrl: String,
+            playlistText: String,
+            baseQuality: Int?,
+            headers: Map<String, String>,
+            returnThis: Boolean
+        ): List<M3u8Stream> {
+            val result = mutableListOf<M3u8Stream>()
+            if (playlistText.contains("#EXT-X-STREAM-INF")) {
+                val hasSeparateAudioRenditions =
+                    playlistText.contains("#EXT-X-MEDIA", ignoreCase = true) &&
+                        (playlistText.contains("TYPE=AUDIO", ignoreCase = true) ||
+                            playlistText.contains("AUDIO=\"", ignoreCase = true))
+
+                val lines = playlistText.lines()
                 var pendingQuality: Int? = null
+                var maxQuality = baseQuality ?: 0
+
                 for (rawLine in lines) {
                     val line = rawLine.trim()
                     if (line.startsWith("#EXT-X-STREAM-INF")) {
@@ -62,31 +73,59 @@ class M3u8Helper {
                         val bw = BANDWIDTH_REGEX.find(line)?.groupValues?.getOrNull(1)?.toLongOrNull()
                         pendingQuality = height ?: when {
                             bw == null -> null
-                            bw >= 5_000_000 -> Qualities.P1080.value
-                            bw >= 2_500_000 -> Qualities.P720.value
-                            bw >= 1_000_000 -> Qualities.P480.value
+                            bw >= 12_000_000 -> Qualities.P2160.value
+                            bw >= 8_000_000 -> Qualities.P1440.value
+                            bw >= 4_500_000 -> Qualities.P1080.value
+                            bw >= 2_000_000 -> Qualities.P720.value
+                            bw >= 900_000 -> Qualities.P480.value
                             else -> Qualities.P360.value
                         }
+                        if (pendingQuality != null && pendingQuality > maxQuality) {
+                            maxQuality = pendingQuality
+                        }
                     } else if (line.isNotEmpty() && !line.startsWith("#")) {
-                        val resolved = resolveUrl(m3u8.streamUrl, line)
-                        result.add(M3u8Stream(resolved, pendingQuality ?: m3u8.quality, m3u8.headers))
+                        if (!hasSeparateAudioRenditions) {
+                            val resolved = try {
+                                URI(masterUrl).resolve(line).toString()
+                            } catch (_: Throwable) {
+                                line
+                            }
+                            result.add(M3u8Stream(resolved, pendingQuality ?: baseQuality, headers))
+                        }
                         pendingQuality = null
                     }
                 }
+
+                // Preserve master manifest when separate #EXT-X-MEDIA audio tracks exist so hls.js
+                // keeps audio and language track selection intact (critical for 4K & dual-audio streams).
+                if (hasSeparateAudioRenditions) {
+                    val q = if (maxQuality > 0) maxQuality else baseQuality
+                    return listOf(M3u8Stream(masterUrl, q, headers))
+                }
             }
-        } catch (_: Throwable) {
+
+            if (result.isEmpty() && returnThis) {
+                result.add(M3u8Stream(masterUrl, baseQuality, headers))
+            }
+            return result
         }
-        if (result.isEmpty() && returnThis) {
-            result.add(m3u8)
-        }
-        return result
     }
 
-    private fun resolveUrl(base: String, ref: String): String {
-        return try {
-            URI(base).resolve(ref).toString()
+    suspend fun m3u8Generation(
+        m3u8: M3u8Stream,
+        returnThis: Boolean = true
+    ): List<M3u8Stream> {
+        try {
+            val resp = app.get(m3u8.streamUrl, headers = m3u8.headers)
+            return parseMasterPlaylist(
+                masterUrl = m3u8.streamUrl,
+                playlistText = resp.text,
+                baseQuality = m3u8.quality,
+                headers = m3u8.headers,
+                returnThis = returnThis
+            )
         } catch (_: Throwable) {
-            ref
+            return if (returnThis) listOf(m3u8) else emptyList()
         }
     }
 }

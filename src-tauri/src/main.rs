@@ -91,6 +91,7 @@ fn main() {
             commands::create_stream_session,
             commands::get_cast_stream_url,
             commands::start_watch_together_host,
+            commands::probe_stream_tracks,
             commands::create_subtitle_url,
             commands::create_image_proxy_url,
             commands::detect_external_players,

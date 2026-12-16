@@ -60,6 +60,9 @@ export function StreamExtractorModal({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [autoLaunched, setAutoLaunched] = useState(false);
+  const [serverFilter, setServerFilter] = useState<
+    'all' | '4k' | '1080' | '720' | 'hindi' | 'english'
+  >('all');
 
   const shouldAutoPlay =
     autoPlayIfBuiltin && settings.playerMode === 'builtin';
@@ -91,6 +94,7 @@ export function StreamExtractorModal({
         const sortedLinks = [...linksRes.links].sort(
           (a, b) => (b.quality || 0) - (a.quality || 0),
         );
+        setServerFilter('all');
         const subtitles = linksRes.subtitles ?? [];
         setResult({
           links: sortedLinks,
@@ -280,6 +284,9 @@ export function StreamExtractorModal({
           <div className="min-w-0">
             <h2 className="truncate text-base font-semibold text-white">
               Select Stream Source
+              {result && result.links.length > 0
+                ? ` (${result.links.length} ${result.links.length === 1 ? 'server' : 'servers'})`
+                : ''}
             </h2>
             <p className="truncate text-xs text-slate-400">
               {title}
@@ -362,7 +369,55 @@ export function StreamExtractorModal({
                 </div>
               )}
 
-              {result.links.map((link, idx) => {
+              {result.links.length > 4 && (
+                <div className="flex flex-wrap gap-1.5 pb-1">
+                  {(
+                    [
+                      ['all', `All (${result.links.length})`],
+                      ['4k', '4K'],
+                      ['1080', '1080p'],
+                      ['720', '720p'],
+                      ['hindi', 'Hindi / Dual'],
+                      ['english', 'English'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setServerFilter(id)}
+                      className={`rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
+                        serverFilter === id
+                          ? 'bg-[var(--pill-active-bg)] text-[var(--pill-active-text)]'
+                          : 'bg-[var(--bg-control)] text-[var(--text-secondary)] hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {result.links
+                .map((link, originalIdx) => ({ link, originalIdx }))
+                .filter(({ link }) => {
+                  const txt = `${link.name} ${link.source} ${link.url}`.toLowerCase();
+                  switch (serverFilter) {
+                    case '4k':
+                      return (link.quality || 0) >= 2160 || txt.includes('4k') || txt.includes('2160');
+                    case '1080':
+                      return link.quality === 1080 || txt.includes('1080');
+                    case '720':
+                      return link.quality === 720 || txt.includes('720');
+                    case 'hindi':
+                      return txt.includes('hindi') || txt.includes('dual') || txt.includes('hin');
+                    case 'english':
+                      return txt.includes('english') || txt.includes('eng');
+                    default:
+                      return true;
+                  }
+                })
+                .map(({ link, originalIdx }) => {
+                const idx = originalIdx;
                 const isTorrentOrMagnet =
                   link.linkType === 'Torrent' || link.linkType === 'Magnet';
                 const isBuiltinPlayable = isPlayableStreamLink(link);

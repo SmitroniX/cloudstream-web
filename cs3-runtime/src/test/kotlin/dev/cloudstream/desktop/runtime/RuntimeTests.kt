@@ -740,4 +740,44 @@ class RuntimeTests {
         assertEquals("secret-123", loaded.entries[0].value)
         assertEquals("SettingsTestAPI", api.name)
     }
+
+    @Test
+    fun testM3u8PreservesSeparateAudioMasterAndBuiltInExtractors() = runBlocking {
+        val masterUrl = "https://cdn.example.com/movie/master.m3u8"
+        val multiAudioMaster = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Hindi",LANGUAGE="hi",DEFAULT=YES,URI="audio_hi.m3u8"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",LANGUAGE="en",URI="audio_en.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=18000000,RESOLUTION=3840x2160,AUDIO="aud"
+            video_2160.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,AUDIO="aud"
+            video_1080.m3u8
+        """.trimIndent()
+
+        val parsedMulti = com.lagradost.cloudstream3.utils.M3u8Helper.parseMasterPlaylist(
+            masterUrl = masterUrl,
+            playlistText = multiAudioMaster,
+            baseQuality = null,
+            headers = emptyMap(),
+            returnThis = true
+        )
+        assertEquals(1, parsedMulti.size, "Must keep master playlist when separate audio renditions exist")
+        assertEquals(masterUrl, parsedMulti[0].streamUrl)
+        assertEquals(2160, parsedMulti[0].quality)
+
+        // Built-in PixelDrain + direct .mkv extraction without plugin extractors
+        val resolved = com.lagradost.cloudstream3.utils.loadExtractor(
+            url = "https://pixeldrain.com/u/AbCdEf12",
+            referer = "https://example.org/"
+        )
+        assertEquals(1, resolved.size)
+        assertEquals("https://pixeldrain.com/api/file/AbCdEf12?download", resolved[0].url)
+
+        val directMkv = com.lagradost.cloudstream3.utils.loadExtractor(
+            url = "https://cdn.example.org/files/Movie.2160p.mkv",
+            referer = "https://example.org/"
+        )
+        assertEquals(1, directMkv.size)
+        assertEquals(2160, directMkv[0].quality)
+    }
 }

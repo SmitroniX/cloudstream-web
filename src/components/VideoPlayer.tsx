@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
   ArrowLeft,
+  AudioLines,
   Captions,
   Check,
   ChevronRight,
@@ -27,7 +28,7 @@ import {
 import * as api from '../api/tauri';
 import { useApp, type PlaybackSession } from '../context/AppContext';
 import { useWatchTogether } from '../context/WatchTogetherContext';
-import type { ResizeMode } from '../types/cloudstream';
+import type { ResizeMode, StreamMediaInfo } from '../types/cloudstream';
 import { extractErrorMessage, formatDuration, qualityLabel } from '../utils/format';
 import { isPlayableStreamLink, pickBestStreamIndex } from '../utils/stream';
 
@@ -40,8 +41,56 @@ interface VideoPlayerProps {
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const RESIZE_MODES: ResizeMode[] = ['contain', 'cover', 'fill'];
 const HUD_IDLE_MS = 10_000;
-const TIME_UPDATE_THROTTLE_MS = 180;
+const TIME_UPDATE_THROTTLE_MS = 250;
 const POINTER_MOVE_THROTTLE_MS = 250;
+
+const LANGUAGE_TAGS = [
+  'Hindi',
+  'English',
+  'Tamil',
+  'Telugu',
+  'Malayalam',
+  'Kannada',
+  'Bengali',
+  'Marathi',
+  'Punjabi',
+  'Japanese',
+  'Korean',
+  'Chinese',
+  'Spanish',
+  'French',
+  'Dual Audio',
+  'Multi Audio',
+  'Dubbed',
+  'Subbed',
+];
+
+function extractLinkLanguageHint(name: string, source: string): string | null {
+  const hay = `${name} ${source}`.toLowerCase();
+  for (const tag of LANGUAGE_TAGS) {
+    if (hay.includes(tag.toLowerCase())) return tag;
+  }
+  if (/\bhin\b/.test(hay)) return 'Hindi';
+  if (/\beng\b/.test(hay)) return 'English';
+  if (/\bjpn\b|\bjap\b/.test(hay)) return 'Japanese';
+  if (/\bkor\b/.test(hay)) return 'Korean';
+  if (/\bdub\b/.test(hay)) return 'Dubbed';
+  return null;
+}
+
+function formatAudioTrackLabel(
+  track: StreamMediaInfo['audioTracks'][number],
+  idx: number,
+): string {
+  const lang = track.language ? track.language.toUpperCase() : '';
+  const parts = [
+    track.title || (lang ? `Audio (${lang})` : `Track ${idx + 1}`),
+    lang && !track.title?.toUpperCase().includes(lang) ? lang : null,
+    track.codec.toUpperCase(),
+    track.channels ? `${track.channels}ch` : null,
+  ].filter(Boolean);
+  return parts.join(' · ');
+}
 const STORAGE_VOLUME_KEY = 'cs_player_volume';
 const STORAGE_MUTED_KEY = 'cs_player_muted';
 
@@ -122,12 +171,33 @@ export function VideoPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [activeDrawer, setActiveDrawer] = useState<
-    'sources' | 'subtitles' | 'speed' | 'party' | null
+    'sources' | 'audio' | 'subtitles' | 'speed' | 'party' | null
   >(null);
+  const [hlsLevels, setHlsLevels] = useState<
+    Array<{ index: number; height: number; bitrate: number }>
+  >([]);
+  const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
+  const [hlsAudioTracks, setHlsAudioTracks] = useState<
+    Array<{ id: number; name: string; lang?: string }>
+  >([]);
+  const [selectedHlsAudio, setSelectedHlsAudio] = useState<number>(-1);
+  const [probedMedia, setProbedMedia] = useState<StreamMediaInfo | null>(null);
+  const [isRemuxActive, setIsRemuxActive] = useState(false);
+  const [remuxOffsetSecs, setRemuxOffsetSecs] = useState(0);
+  const [selectedDirectAudioIdx, setSelectedDirectAudioIdx] = useState(0);
+  const [silentAudioWarning, setSilentAudioWarning] = useState(false);
+  const [silentWarningDismissed, setSilentWarningDismissed] = useState(false);
   const [partyChatDraft, setPartyChatDraft] = useState('');
   const [copiedPartyCode, setCopiedPartyCode] = useState(false);
   const [nextEpBusy, setNextEpBusy] = useState(false);
   const suppressBroadcastUntilRef = useRef(0);
+  const directSessionBaseRef = useRef<string | null>(null);
+  const remuxOffsetRef = useRef(0);
+  remuxOffsetRef.current = remuxOffsetSecs;
+  const isRemuxActiveRef = useRef(false);
+  isRemuxActiveRef.current = isRemuxActive;
+  const autoRemuxTriggeredRef = useRef(false);
+  const silentCheckDoneRef = useRef(false);
 
   const seekStep = Math.max(1, settings.seekStepSecs || 10);
   const skipIntroSecs = Math.max(0, settings.skipIntroSecs || 0);
@@ -271,8 +341,14 @@ export function VideoPlayer({
   const persistProgress = useCallback(
     (pos?: number, dur?: number) => {
       const video = videoRef.current;
-      const positionSecs = pos ?? video?.currentTime ?? 0;
-      const durationSecs = dur ?? video?.duration ?? 0;
+      const rawPos = video?.currentTime ?? 0;
+      const positionSecs =
+        pos ?? (isRemuxActiveRef.current ? remuxOffsetRef.current + rawPos : rawPos);
+      const probedDur = probedMedia?.durationSecs ?? 0;
+      const rawDur = video?.duration ?? 0;
+      const durationSecs =
+        dur ??
+        (Number.isFinite(rawDur) && rawDur > 0 ? rawDur : probedDur);
       if (!Number.isFinite(positionSecs) || positionSecs <= 0) return;
 
       api
@@ -292,7 +368,7 @@ export function VideoPlayer({
         })
         .catch(() => {});
     },
-    [session],
+    [probedMedia?.durationSecs, session],
   );
 
   const applyVolume = useCallback((nextVol: number, nextMuted?: boolean) => {
@@ -414,6 +490,19 @@ export function VideoPlayer({
     setStreamSrc(null);
     setLoadingStream(true);
     setStreamError(null);
+    setHlsLevels([]);
+    setSelectedHlsLevel(-1);
+    setHlsAudioTracks([]);
+    setSelectedHlsAudio(-1);
+    setProbedMedia(null);
+    setIsRemuxActive(false);
+    setRemuxOffsetSecs(0);
+    setSelectedDirectAudioIdx(0);
+    setSilentAudioWarning(false);
+    setSilentWarningDismissed(false);
+    directSessionBaseRef.current = null;
+    autoRemuxTriggeredRef.current = false;
+    silentCheckDoneRef.current = false;
 
     Promise.all([
       api.createStreamSession(
@@ -435,6 +524,9 @@ export function VideoPlayer({
     ])
       .then(([resolvedStream, resolvedSubs]) => {
         if (cancelled) return;
+        if (resolvedStream.endsWith('/direct')) {
+          directSessionBaseRef.current = resolvedStream.slice(0, -'/direct'.length);
+        }
         setStreamSrc(resolvedStream);
         const validSubs = resolvedSubs.filter(
           (s): s is { lang: string; src: string } => s !== null,
@@ -492,12 +584,13 @@ export function VideoPlayer({
     video.muted = mutedRef.current;
 
     const isHls =
-      activeLink.linkType === 'M3u8' ||
-      activeLink.url.toLowerCase().includes('.m3u8');
+      !streamSrc.includes('/remux') &&
+      (activeLink.linkType === 'M3u8' ||
+        activeLink.url.toLowerCase().includes('.m3u8'));
 
     const applyInitialSeek = () => {
       const target = session.startSecs ?? currentTimeRef.current;
-      if (target > 1 && Number.isFinite(target)) {
+      if (!isRemuxActiveRef.current && target > 1 && Number.isFinite(target)) {
         video.currentTime = target;
       }
       video.volume = volumeRef.current;
@@ -511,11 +604,55 @@ export function VideoPlayer({
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
+        maxBufferLength: 30,
+        maxMaxBufferLength: 90,
+        maxBufferSize: 180 * 1000 * 1000,
+        backBufferLength: 20,
+        startFragPrefetch: true,
+        fragLoadingTimeOut: 30000,
+        manifestLoadingTimeOut: 20000,
+        levelLoadingTimeOut: 20000,
       });
       hlsRef.current = hls;
       hls.loadSource(streamSrc);
       hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, applyInitialSeek);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        setHlsLevels(
+          hls.levels.map((lvl, idx) => ({
+            index: idx,
+            height: lvl.height || 0,
+            bitrate: lvl.bitrate || 0,
+          })),
+        );
+        setSelectedHlsLevel(hls.currentLevel);
+        applyInitialSeek();
+      });
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_ev, data) => {
+        setSelectedHlsLevel(hls.autoLevelEnabled ? -1 : data.level);
+      });
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_ev, data) => {
+        const mapped = data.audioTracks.map((t, i) => ({
+          id: typeof t.id === 'number' ? t.id : i,
+          name: t.name || t.lang || `Audio ${i + 1}`,
+          lang: t.lang,
+        }));
+        setHlsAudioTracks(mapped);
+        if (mapped.length > 1) {
+          const pref = (settings.preferredLanguage || 'en').toLowerCase();
+          const matched = mapped.find(
+            (t) =>
+              t.lang?.toLowerCase().includes(pref) ||
+              t.name.toLowerCase().includes(pref),
+          );
+          if (matched && hls.audioTrack !== matched.id) {
+            hls.audioTrack = matched.id;
+          }
+        }
+        setSelectedHlsAudio(hls.audioTrack);
+      });
+      hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_ev, data) => {
+        setSelectedHlsAudio(data.id);
+      });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
           handleSourceFailure(
@@ -528,6 +665,49 @@ export function VideoPlayer({
       video.src = streamSrc;
       const onLoaded = () => applyInitialSeek();
       video.addEventListener('loadedmetadata', onLoaded, { once: true });
+    }
+
+    // Background audio/codec inspection on direct MKV/MP4 proxy streams
+    const directBase = directSessionBaseRef.current;
+    if (!isHls && directBase && !probedMedia && !streamSrc.includes('/remux')) {
+      fetch(`${directBase}/tracks`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((info: StreamMediaInfo | null) => {
+          if (!info) return;
+          setProbedMedia(info);
+          if (info.durationSecs && info.durationSecs > 0) {
+            setDuration((prev) => (Number.isFinite(prev) && prev > 0 ? prev : info.durationSecs!));
+          }
+          if (
+            info.needsAudioTranscode &&
+            info.ffmpegAvailable &&
+            !autoRemuxTriggeredRef.current
+          ) {
+            autoRemuxTriggeredRef.current = true;
+            const pref = (settings.preferredLanguage || 'en').toLowerCase();
+            const preferredTrack =
+              info.audioTracks.find(
+                (t) =>
+                  t.language?.toLowerCase().includes(pref) ||
+                  t.title?.toLowerCase().includes(pref),
+              ) ?? info.audioTracks[0];
+            const audioIdx = preferredTrack?.index ?? 0;
+            const curPos =
+              remuxOffsetRef.current + (videoRef.current?.currentTime ?? session.startSecs ?? 0);
+            setSelectedDirectAudioIdx(audioIdx);
+            setRemuxOffsetSecs(curPos);
+            setIsRemuxActive(true);
+            setLoadingStream(true);
+            setStreamSrc(
+              `${directBase}/remux?audio=${audioIdx}&start=${Math.max(0, curPos).toFixed(2)}`,
+            );
+            notify(
+              'Converted surround audio track (AC-3/DTS -> AAC) for smooth playback',
+              'info',
+            );
+          }
+        })
+        .catch(() => {});
     }
 
     return () => {
@@ -658,19 +838,51 @@ export function VideoPlayer({
     }
   }, []);
 
+  const switchRemuxStream = useCallback(
+    (audioIdx: number, seekPosSecs: number) => {
+      const directBase = directSessionBaseRef.current;
+      if (!directBase) return false;
+      const clampedStart = Math.max(0, seekPosSecs);
+      setSilentAudioWarning(false);
+      setSelectedDirectAudioIdx(audioIdx);
+      setRemuxOffsetSecs(clampedStart);
+      remuxOffsetRef.current = clampedStart;
+      setIsRemuxActive(true);
+      isRemuxActiveRef.current = true;
+      setLoadingStream(true);
+      currentTimeRef.current = clampedStart;
+      setCurrentTime(clampedStart);
+      setStreamSrc(
+        `${directBase}/remux?audio=${audioIdx}&start=${clampedStart.toFixed(2)}`,
+      );
+      return true;
+    },
+    [],
+  );
+
   const seekBy = useCallback(
     (deltaSecs: number) => {
       const video = videoRef.current;
       if (!video) return;
-      const maxTime = Number.isFinite(video.duration) && video.duration > 0
-        ? video.duration
-        : video.currentTime + Math.max(0, deltaSecs);
-      const next = Math.min(maxTime, Math.max(0, video.currentTime + deltaSecs));
-      video.currentTime = next;
-      lastTimeUpdateRef.current = performance.now();
-      currentTimeRef.current = next;
-      setCurrentTime(next);
-      updateSubtitleOverlay(next);
+      const curTimelinePos = isRemuxActiveRef.current
+        ? remuxOffsetRef.current + video.currentTime
+        : video.currentTime;
+      const maxDur =
+        Number.isFinite(video.duration) && video.duration > 0
+          ? video.duration
+          : probedMedia?.durationSecs ?? 0;
+      const maxTime = maxDur > 0 ? maxDur : curTimelinePos + Math.max(0, deltaSecs);
+      const next = Math.min(maxTime, Math.max(0, curTimelinePos + deltaSecs));
+
+      if (isRemuxActiveRef.current && directSessionBaseRef.current) {
+        switchRemuxStream(selectedDirectAudioIdx, next);
+      } else {
+        video.currentTime = next;
+        lastTimeUpdateRef.current = performance.now();
+        currentTimeRef.current = next;
+        setCurrentTime(next);
+        updateSubtitleOverlay(next);
+      }
       if (
         wt.connected &&
         (wt.isHost || wt.allowGuestControl) &&
@@ -685,7 +897,14 @@ export function VideoPlayer({
       }
       revealHud();
     },
-    [revealHud, updateSubtitleOverlay, wt],
+    [
+      probedMedia?.durationSecs,
+      revealHud,
+      selectedDirectAudioIdx,
+      switchRemuxStream,
+      updateSubtitleOverlay,
+      wt,
+    ],
   );
 
   // Sync current session metadata with Watch Together party
@@ -1058,22 +1277,69 @@ export function VideoPlayer({
           onProgress={(e) => syncBuffered(e.currentTarget)}
           onTimeUpdate={(e) => {
             const video = e.currentTarget;
-            const t = video.currentTime;
+            const t = isRemuxActiveRef.current
+              ? remuxOffsetRef.current + video.currentTime
+              : video.currentTime;
             currentTimeRef.current = t;
             updateSubtitleOverlay(t);
 
+            // Detect silent 4K AC-3/E-AC-3/DTS playback and trigger remux/banner once
+            if (
+              !silentCheckDoneRef.current &&
+              !isRemuxActiveRef.current &&
+              video.currentTime > 2.8 &&
+              !video.paused &&
+              !video.muted &&
+              video.volume > 0
+            ) {
+              silentCheckDoneRef.current = true;
+              const decodedAudioBytes = (
+                video as unknown as { webkitAudioDecodedByteCount?: number }
+              ).webkitAudioDecodedByteCount;
+              if (decodedAudioBytes === 0) {
+                if (
+                  directSessionBaseRef.current &&
+                  probedMedia?.ffmpegAvailable &&
+                  !autoRemuxTriggeredRef.current
+                ) {
+                  autoRemuxTriggeredRef.current = true;
+                  switchRemuxStream(selectedDirectAudioIdx, t);
+                  notify('Fixing silent audio track with AAC remux...', 'info');
+                } else {
+                  setSilentAudioWarning(true);
+                }
+              }
+            }
+
+            // Skip React state updates while HUD is hidden & no captions need ticking (reduces 4K frame drops)
+            if (
+              !hudVisibleRef.current &&
+              playingRef.current &&
+              activeDrawerRef.current === null
+            ) {
+              return;
+            }
+
             const now = performance.now();
-            const isAtEnd =
-              Number.isFinite(video.duration) &&
-              video.duration > 0 &&
-              t >= video.duration - 0.1;
+            const effectiveDur =
+              Number.isFinite(video.duration) && video.duration > 0
+                ? video.duration
+                : probedMedia?.durationSecs ?? 0;
+            const isAtEnd = effectiveDur > 0 && t >= effectiveDur - 0.1;
             if (now - lastTimeUpdateRef.current >= TIME_UPDATE_THROTTLE_MS || isAtEnd) {
               lastTimeUpdateRef.current = now;
               setCurrentTime(t);
               syncBuffered(video);
             }
           }}
-          onDurationChange={(e) => setDuration(e.currentTarget.duration)}
+          onDurationChange={(e) => {
+            const rawDur = e.currentTarget.duration;
+            if (Number.isFinite(rawDur) && rawDur > 0) {
+              setDuration(rawDur);
+            } else if (probedMedia?.durationSecs && probedMedia.durationSecs > 0) {
+              setDuration(probedMedia.durationSecs);
+            }
+          }}
           onWaiting={() => setLoadingStream(true)}
           onPlaying={() => setLoadingStream(false)}
           onError={(e) => {
@@ -1130,12 +1396,47 @@ export function VideoPlayer({
             {wt.recentReactions.slice(-5).map((rxn) => (
               <div
                 key={rxn.id}
-                className="inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1 text-xs text-white shadow-lg backdrop-blur-md"
+                className="inline-flex items-center gap-1.5 rounded-full bg-black/80 px-3 py-1 text-xs text-white shadow-lg"
               >
                 <span className="text-base">{rxn.emoji}</span>
                 <span className="font-medium text-slate-200">{rxn.senderName}</span>
               </div>
             ))}
+          </div>
+        )}
+
+        {silentAudioWarning && !silentWarningDismissed && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute top-16 left-1/2 z-30 flex -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl border border-amber-500/40 bg-[#12151C]/95 px-4 py-2.5 text-xs shadow-2xl"
+          >
+            <span className="text-amber-200">
+              This 4K/surround audio codec is silent in WebView. Try another server or External Player.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveDrawer('sources');
+                revealHud();
+              }}
+              className="rounded-full bg-[var(--accent-brand)] px-3 py-1 font-semibold text-[#14171C]"
+            >
+              Switch Server
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenExternal}
+              className="rounded-full bg-white/15 px-3 py-1 font-medium text-white hover:bg-white/25"
+            >
+              External Player
+            </button>
+            <button
+              type="button"
+              onClick={() => setSilentWarningDismissed(true)}
+              className="text-slate-400 hover:text-white"
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -1296,11 +1597,15 @@ export function VideoPlayer({
               value={Math.min(currentTime, duration || 100)}
               onChange={(e) => {
                 const next = Number(e.target.value);
-                if (videoRef.current) videoRef.current.currentTime = next;
-                lastTimeUpdateRef.current = performance.now();
-                currentTimeRef.current = next;
-                setCurrentTime(next);
-                updateSubtitleOverlay(next);
+                if (isRemuxActiveRef.current && directSessionBaseRef.current) {
+                  switchRemuxStream(selectedDirectAudioIdx, next);
+                } else {
+                  if (videoRef.current) videoRef.current.currentTime = next;
+                  lastTimeUpdateRef.current = performance.now();
+                  currentTimeRef.current = next;
+                  setCurrentTime(next);
+                  updateSubtitleOverlay(next);
+                }
                 if (
                   wt.connected &&
                   (wt.isHost || wt.allowGuestControl) &&
@@ -1438,6 +1743,22 @@ export function VideoPlayer({
             <button
               type="button"
               onClick={() =>
+                setActiveDrawer((d) => (d === 'audio' ? null : 'audio'))
+              }
+              title="Audio tracks & Dub languages"
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
+                activeDrawer === 'audio' || isRemuxActive
+                  ? 'border border-[#F5B82E]/40 bg-[#F5B82E]/20 text-[#F5B82E]'
+                  : 'bg-white/10 text-slate-100 hover:bg-white/20'
+              }`}
+            >
+              <AudioLines className="h-3.5 w-3.5" />
+              Audio
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
                 setActiveDrawer((d) => (d === 'subtitles' ? null : 'subtitles'))
               }
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
@@ -1459,6 +1780,7 @@ export function VideoPlayer({
             >
               <Layers className="h-3.5 w-3.5" />
               {qualityLabel(activeLink?.quality)}
+              {session.links.length > 1 ? ` (${session.links.length})` : ''}
             </button>
 
             <button
@@ -1567,35 +1889,222 @@ export function VideoPlayer({
               </div>
             )}
 
+            {activeDrawer === 'audio' && (
+              <div className="absolute right-0 bottom-12 max-h-80 w-72 transform-gpu space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-[#12151C]/95 p-2 shadow-2xl">
+                {/* HLS embedded audio tracks */}
+                {hlsAudioTracks.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Stream Audio Tracks
+                    </p>
+                    {hlsAudioTracks.map((trk) => (
+                      <button
+                        key={trk.id}
+                        type="button"
+                        onClick={() => {
+                          if (hlsRef.current) {
+                            hlsRef.current.audioTrack = trk.id;
+                          }
+                          setSelectedHlsAudio(trk.id);
+                          setActiveDrawer(null);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs ${
+                          selectedHlsAudio === trk.id
+                            ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
+                            : 'text-slate-200 hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <span className="truncate">
+                          {trk.name}
+                          {trk.lang && !trk.name.toLowerCase().includes(trk.lang.toLowerCase())
+                            ? ` (${trk.lang.toUpperCase()})`
+                            : ''}
+                        </span>
+                        {selectedHlsAudio === trk.id && <Check className="h-3.5 w-3.5" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Direct file embedded audio tracks (probed via ffprobe) */}
+                {probedMedia && probedMedia.audioTracks.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Embedded Audio Tracks
+                    </p>
+                    {probedMedia.audioTracks.map((trk, idx) => {
+                      const active = selectedDirectAudioIdx === trk.index;
+                      return (
+                        <button
+                          key={`${trk.streamIndex}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            if (probedMedia.ffmpegAvailable) {
+                              const pos = isRemuxActiveRef.current
+                                ? remuxOffsetRef.current + (videoRef.current?.currentTime ?? 0)
+                                : videoRef.current?.currentTime ?? currentTimeRef.current;
+                              switchRemuxStream(trk.index, pos);
+                            } else {
+                              notify(
+                                'Switching embedded MKV tracks requires External Player or ffmpeg.',
+                                'info',
+                              );
+                            }
+                            setActiveDrawer(null);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-xs ${
+                            active
+                              ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
+                              : 'text-slate-200 hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          <span className="truncate">{formatAudioTrackLabel(trk, idx)}</span>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Language / Dub servers from provider */}
+                {session.links.some((l) => extractLinkLanguageHint(l.name, l.source) !== null) && (
+                  <div className="space-y-1">
+                    <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Language / Dub Servers
+                    </p>
+                    {session.links.map((lnk, idx) => {
+                      const langHint = extractLinkLanguageHint(lnk.name, lnk.source);
+                      if (!langHint) return null;
+                      return (
+                        <button
+                          key={`${lnk.url}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            const pos = isRemuxActiveRef.current
+                              ? remuxOffsetRef.current + (videoRef.current?.currentTime ?? 0)
+                              : videoRef.current?.currentTime ?? currentTimeRef.current;
+                            setStreamError(null);
+                            setLoadingStream(true);
+                            onSessionChange({
+                              ...session,
+                              selectedLinkIndex: idx,
+                              startSecs: pos,
+                            });
+                            setActiveDrawer(null);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-xs ${
+                            idx === session.selectedLinkIndex
+                              ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
+                              : 'text-slate-200 hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          <span className="truncate">{lnk.name || lnk.source}</span>
+                          <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px]">
+                            {langHint}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {hlsAudioTracks.length === 0 &&
+                  (!probedMedia || probedMedia.audioTracks.length === 0) &&
+                  !session.links.some((l) => extractLinkLanguageHint(l.name, l.source) !== null) && (
+                    <p className="px-2 py-3 text-center text-xs text-slate-400">
+                      Single default audio track on this source. Try switching servers under Sources if dubbed audio is listed separately.
+                    </p>
+                  )}
+              </div>
+            )}
+
             {activeDrawer === 'sources' && (
-              <div className="absolute right-0 bottom-12 max-h-64 w-72 transform-gpu overflow-y-auto rounded-2xl border border-white/10 bg-[#12151C]/95 p-1.5 shadow-2xl">
-                {session.links.map((link, idx) => (
-                  <button
-                    key={`${link.url}-${idx}`}
-                    type="button"
-                    onClick={() => {
-                      const pos = videoRef.current?.currentTime ?? currentTime;
-                      setStreamError(null);
-                      setLoadingStream(true);
-                      onSessionChange({
-                        ...session,
-                        selectedLinkIndex: idx,
-                        startSecs: pos,
-                      });
-                      setActiveDrawer(null);
-                    }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs ${
-                      idx === session.selectedLinkIndex
-                        ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
-                        : 'text-slate-200 hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    <span className="truncate">{link.name || link.source}</span>
-                    <span className="shrink-0 rounded-full bg-white/10 px-2 py-0.5 text-[10px]">
-                      {qualityLabel(link.quality)}
-                    </span>
-                  </button>
-                ))}
+              <div className="absolute right-0 bottom-12 max-h-80 w-80 transform-gpu space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-[#12151C]/95 p-2 shadow-2xl">
+                {hlsLevels.length > 1 && (
+                  <div className="space-y-1 border-b border-white/10 pb-2">
+                    <p className="px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Stream Quality
+                    </p>
+                    <div className="flex flex-wrap gap-1 px-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (hlsRef.current) hlsRef.current.currentLevel = -1;
+                          setSelectedHlsLevel(-1);
+                        }}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                          selectedHlsLevel === -1
+                            ? 'bg-[var(--accent-brand)] text-[#14171C]'
+                            : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                        }`}
+                      >
+                        Auto
+                      </button>
+                      {hlsLevels.map((lvl) => (
+                        <button
+                          key={lvl.index}
+                          type="button"
+                          onClick={() => {
+                            if (hlsRef.current) hlsRef.current.currentLevel = lvl.index;
+                            setSelectedHlsLevel(lvl.index);
+                          }}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                            selectedHlsLevel === lvl.index
+                              ? 'bg-[var(--accent-brand)] text-[#14171C]'
+                              : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                          }`}
+                        >
+                          {lvl.height >= 2160 ? '4K' : lvl.height > 0 ? `${lvl.height}p` : `L${lvl.index + 1}`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <p className="px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Servers ({session.links.length})
+                  </p>
+                  {session.links.map((link, idx) => {
+                    const langHint = extractLinkLanguageHint(link.name, link.source);
+                    return (
+                      <button
+                        key={`${link.url}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          const pos = isRemuxActiveRef.current
+                            ? remuxOffsetRef.current + (videoRef.current?.currentTime ?? 0)
+                            : videoRef.current?.currentTime ?? currentTime;
+                          setStreamError(null);
+                          setLoadingStream(true);
+                          onSessionChange({
+                            ...session,
+                            selectedLinkIndex: idx,
+                            startSecs: pos,
+                          });
+                          setActiveDrawer(null);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs ${
+                          idx === session.selectedLinkIndex
+                            ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
+                            : 'text-slate-200 hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <span className="truncate">{link.name || link.source}</span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {langHint && (
+                            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-slate-300">
+                              {langHint}
+                            </span>
+                          )}
+                          <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px]">
+                            {qualityLabel(link.quality)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 

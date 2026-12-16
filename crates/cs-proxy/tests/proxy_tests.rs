@@ -536,3 +536,36 @@ async fn test_watch_together_room_sync_and_chat() {
 
     assert!(saw_media && saw_sync && saw_chat);
 }
+
+
+#[test]
+fn test_media_probe_codec_and_dual_audio_4k_parsing() {
+    use cs_proxy::media_probe::{is_browser_supported_audio_codec, parse_ffprobe_json};
+
+    assert!(is_browser_supported_audio_codec("aac"));
+    assert!(is_browser_supported_audio_codec("opus"));
+    assert!(!is_browser_supported_audio_codec("ac3"));
+    assert!(!is_browser_supported_audio_codec("eac3"));
+    assert!(!is_browser_supported_audio_codec("dts"));
+    assert!(!is_browser_supported_audio_codec("truehd"));
+
+    let sample = r#"{
+        "format": { "duration": "7420.5" },
+        "streams": [
+            { "index": 0, "codec_type": "video", "codec_name": "hevc", "width": 3840, "height": 2160 },
+            { "index": 1, "codec_type": "audio", "codec_name": "eac3", "channels": 6, "channel_layout": "5.1(side)", "tags": { "language": "hin", "title": "Hindi DD+ 5.1" } },
+            { "index": 2, "codec_type": "audio", "codec_name": "ac3", "channels": 6, "tags": { "language": "eng", "title": "English AC3" } }
+        ]
+    }"#;
+
+    let parsed = parse_ffprobe_json(sample, true).unwrap();
+    assert!(parsed.ffmpeg_available);
+    assert_eq!(parsed.width, Some(3840));
+    assert_eq!(parsed.height, Some(2160));
+    assert_eq!(parsed.video_codec.as_deref(), Some("hevc"));
+    assert_eq!(parsed.audio_tracks.len(), 2);
+    assert!(parsed.needs_audio_transcode);
+    assert_eq!(parsed.audio_tracks[0].language.as_deref(), Some("hin"));
+    assert_eq!(parsed.audio_tracks[1].language.as_deref(), Some("eng"));
+    assert!(!parsed.audio_tracks[0].browser_supported);
+}

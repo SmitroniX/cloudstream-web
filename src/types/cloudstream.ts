@@ -148,6 +148,27 @@ export interface StreamLink {
   isDrm: boolean;
 }
 
+export interface AudioTrackInfo {
+  index: number;
+  streamIndex: number;
+  codec: string;
+  language?: string | null;
+  title?: string | null;
+  channels?: number | null;
+  channelLayout?: string | null;
+  browserSupported: boolean;
+}
+
+export interface StreamMediaInfo {
+  ffmpegAvailable: boolean;
+  durationSecs?: number | null;
+  videoCodec?: string | null;
+  width?: number | null;
+  height?: number | null;
+  audioTracks: AudioTrackInfo[];
+  needsAudioTranscode: boolean;
+}
+
 export interface SubtitleTrack {
   lang: string;
   url: string;

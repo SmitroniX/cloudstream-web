@@ -1,4 +1,5 @@
 use crate::m3u8::{decode_url_b64, encode_url_b64, rewrite_m3u8};
+use crate::media_probe::{probe_stream_media, spawn_audio_remux_body, StreamMediaInfo};
 use crate::subtitle::to_webvtt;
 use crate::watch_together::{
     generate_room_code, handle_watch_together_ws, WatchTogetherHostInfo, WatchTogetherHub,
@@ -67,6 +68,11 @@ struct UrlQuery {
     u: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RemuxQuery {
+    audio: Option<usize>,
+    start: Option<f64>,
+}
 #[derive(Deserialize)]
 struct ImageQuery {
     u: Option<String>,
@@ -278,6 +284,15 @@ impl ProxyServer {
         })
     }
 
+    pub async fn probe_url_tracks(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+        headers: &HashMap<String, String>,
+    ) -> StreamMediaInfo {
+        probe_stream_media(url, referer, headers).await
+    }
+
     pub fn register_subtitle(&self, url: String, headers: HashMap<String, String>) -> String {
         let sub_id = Uuid::new_v4().to_string();
         self.state
@@ -321,6 +336,8 @@ fn build_proxy_router(state: ProxyState) -> Router {
         .route("/stream/{session_id}/playlist", any(handle_playlist))
         .route("/stream/{session_id}/segment", any(handle_segment))
         .route("/stream/{session_id}/direct", any(handle_direct))
+        .route("/stream/{session_id}/tracks", get(handle_tracks).options(handle_cors_preflight))
+        .route("/stream/{session_id}/remux", get(handle_remux).options(handle_cors_preflight))
         .route("/subtitle/{sub_id}", get(handle_subtitle).options(handle_cors_preflight))
         .route("/image", get(handle_image).options(handle_cors_preflight))
         .route("/ws/watch-together/{room_code}", get(ws_watch_together_handler))
@@ -452,6 +469,56 @@ async fn handle_direct(
         method,
     )
     .await
+}
+
+async fn handle_tracks(
+    State(state): State<ProxyState>,
+    Path(session_id): Path<String>,
+) -> Response {
+    let Some(session) = state.streams.get(&session_id).map(|s| s.clone()) else {
+        return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
+    };
+
+    let info = probe_stream_media(&session.url, session.referer.as_deref(), &session.headers).await;
+    let body = serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string());
+    let mut resp = Response::new(Body::from(body));
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    apply_cors_headers(resp.headers_mut());
+    resp
+}
+
+async fn handle_remux(
+    State(state): State<ProxyState>,
+    Path(session_id): Path<String>,
+    Query(query): Query<RemuxQuery>,
+) -> Response {
+    let Some(session) = state.streams.get(&session_id).map(|s| s.clone()) else {
+        return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
+    };
+
+    let audio_idx = query.audio.unwrap_or(0);
+    let start_secs = query.start.unwrap_or(0.0).max(0.0);
+    let body = match spawn_audio_remux_body(
+        &session.url,
+        session.referer.as_deref(),
+        &session.headers,
+        audio_idx,
+        start_secs,
+    ) {
+        Ok(b) => b,
+        Err(e) => return error_response(StatusCode::BAD_GATEWAY, &format!("{e:#}")),
+    };
+
+    let mut resp = Response::new(body);
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
+    apply_cors_headers(resp.headers_mut());
+    resp
 }
 
 async fn proxy_byte_stream(
@@ -656,7 +723,11 @@ fn build_proxy_client(
     http_proxy_url: Option<&str>,
     allow_insecure_ssl: bool,
 ) -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(10));
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(16)
+        .connect_timeout(std::time::Duration::from_secs(15));
 
     if let Some(ua) = custom_user_agent {
         let trimmed = ua.trim();

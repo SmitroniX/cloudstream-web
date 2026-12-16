@@ -214,7 +214,7 @@ abstract class ExtractorApi {
     }
 }
 
-val extractorApis: MutableList<ExtractorApi> = CopyOnWriteArrayList()
+val extractorApis: MutableList<ExtractorApi> = CopyOnWriteArrayList(createDefaultBuiltInExtractors())
 
 fun getQualityFromName(qualityName: String?): Int {
     if (qualityName.isNullOrBlank()) return Qualities.Unknown.value
@@ -243,6 +243,26 @@ private fun normalizeHost(url: String): String? {
     }
 }
 
+private fun domainStem(host: String?): String? {
+    if (host.isNullOrBlank()) return null
+    val parts = host.split('.').filter { it.isNotBlank() }
+    return when {
+        parts.size >= 2 -> parts[parts.size - 2]
+        parts.isNotEmpty() -> parts[0]
+        else -> null
+    }
+}
+
+private fun isDirectMediaUrl(url: String): Boolean {
+    val lower = url.substringBefore('?').substringBefore('#').lowercase()
+    return lower.endsWith(".m3u8") ||
+        lower.endsWith(".mp4") ||
+        lower.endsWith(".mkv") ||
+        lower.endsWith(".webm") ||
+        lower.endsWith(".mpd") ||
+        lower.endsWith(".ts")
+}
+
 suspend fun loadExtractor(
     url: String,
     referer: String? = null,
@@ -252,14 +272,28 @@ suspend fun loadExtractor(
     val cleanUrl = url.trim()
     if (cleanUrl.isEmpty()) return false
     val targetHost = normalizeHost(cleanUrl)
+    val targetStem = domainStem(targetHost)
 
-    val allExtractors = (extractorApis + APIHolder.allExtractors).distinct()
-    val matched = allExtractors.filter { ext ->
+    // Prioritize plugin-defined extractors first, then built-in extractors
+    val allExtractors = (APIHolder.allExtractors + extractorApis).distinct()
+
+    val exactMatched = allExtractors.filter { ext ->
         val extMain = ext.mainUrl.trim()
         if (extMain.isEmpty()) return@filter false
         val extHost = normalizeHost(extMain)
         (targetHost != null && extHost != null && (targetHost == extHost || targetHost.endsWith(".$extHost"))) ||
             cleanUrl.startsWith(extMain, ignoreCase = true)
+    }
+
+    val matched = if (exactMatched.isNotEmpty()) {
+        exactMatched
+    } else if (!targetStem.isNullOrBlank() && targetStem.length >= 4) {
+        allExtractors.filter { ext ->
+            val extStem = domainStem(normalizeHost(ext.mainUrl.trim()))
+            extStem != null && extStem.equals(targetStem, ignoreCase = true)
+        }
+    } else {
+        emptyList()
     }
 
     var found = false
@@ -279,6 +313,22 @@ suspend fun loadExtractor(
         )
         if (emitted) break
     }
+
+    if (!found && isDirectMediaUrl(cleanUrl)) {
+        val label = targetHost ?: "Direct"
+        val q = getQualityFromName(cleanUrl)
+        val directLink = ExtractorLink(
+            source = label,
+            name = if (q != Qualities.Unknown.value) "$label ${Qualities.getStringByQuality(q)}" else label,
+            url = cleanUrl,
+            referer = referer ?: "",
+            quality = q,
+            type = inferTypeFromUrl(cleanUrl)
+        )
+        callback(directLink)
+        return true
+    }
+
     return found
 }
 

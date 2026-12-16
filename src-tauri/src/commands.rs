@@ -10,7 +10,7 @@ use cs_core::models::{
     WatchProgress,
 };
 use cs_core::repo::RepoManager;
-use cs_proxy::WatchTogetherHostInfo;
+use cs_proxy::{StreamMediaInfo, WatchTogetherHostInfo};
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::task::JoinSet;
@@ -470,6 +470,19 @@ pub async fn start_watch_together_host(
         .start_watch_together_host(room_code)
         .await
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn probe_stream_tracks(
+    state: State<'_, AppState>,
+    url: String,
+    referer: Option<String>,
+    headers: Option<HashMap<String, String>>,
+) -> Result<StreamMediaInfo, String> {
+    Ok(state
+        .proxy
+        .probe_url_tracks(&url, referer.as_deref(), &headers.unwrap_or_default())
+        .await)
 }
 
 #[tauri::command]

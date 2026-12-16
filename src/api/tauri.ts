@@ -19,6 +19,7 @@ import {
   type SearchItem,
   type SitePlugin,
   type StorageStats,
+  type StreamMediaInfo,
   type SuggestedRepo,
   type WatchProgress,
   type WatchTogetherHostInfo,
@@ -262,6 +263,25 @@ export async function startWatchTogetherHost(
   }
   return call<WatchTogetherHostInfo>('start_watch_together_host', {
     roomCode: roomCode ?? null,
+  });
+}
+
+export async function probeStreamTracks(
+  url: string,
+  referer?: string | null,
+  headers?: Record<string, string> | null,
+): Promise<StreamMediaInfo> {
+  if (!isTauriEnv()) {
+    return {
+      ffmpegAvailable: false,
+      audioTracks: [],
+      needsAudioTranscode: false,
+    };
+  }
+  return call<StreamMediaInfo>('probe_stream_tracks', {
+    url,
+    referer: referer ?? null,
+    headers: headers ?? null,
   });
 }
 

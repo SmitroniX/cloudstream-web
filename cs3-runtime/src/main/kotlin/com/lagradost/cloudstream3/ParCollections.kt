@@ -59,8 +59,8 @@ fun <R> argamap(
                 fn.invoke()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                logError(e)
+            } catch (t: Throwable) {
+                logError(t)
                 null
             }
         }
@@ -78,8 +78,8 @@ suspend fun <R> runAllAsync(
                 fn.invoke()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                logError(e)
+            } catch (t: Throwable) {
+                logError(t)
                 null
             }
         }
