@@ -26,6 +26,7 @@ import java.util.Collections
 class RpcDispatcher(
     private val loader: Cs3Loader,
     private val callTimeoutMs: Long = 60_000L,
+    private val emitNotification: (String) -> Unit = {},
     private val onShutdown: () -> Unit = {}
 ) {
     private val mapper = jacksonObjectMapper()
@@ -112,7 +113,12 @@ class RpcDispatcher(
             "loadLinks" -> {
                 val apiName = params.requiredText("apiName")
                 val data = params.requiredText("data")
-                handleLoadLinks(apiName, data)
+                val streamId = params.get("streamId")
+                    ?.takeIf { !it.isNull && it.isTextual }
+                    ?.asText()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                handleLoadLinks(apiName, data, streamId)
             }
 
             "getPluginSettings" -> {
@@ -217,17 +223,39 @@ class RpcDispatcher(
         return loaded.toMediaDetails(api.name)
     }
 
-    private suspend fun handleLoadLinks(apiName: String, data: String): LoadLinksResultDto {
+    private suspend fun handleLoadLinks(
+        apiName: String,
+        data: String,
+        streamId: String? = null
+    ): LoadLinksResultDto {
         val api = APIHolder.getApiFromName(apiName)
         val links = Collections.synchronizedList(mutableListOf<ExtractorLink>())
         val subtitles = Collections.synchronizedList(mutableListOf<SubtitleFile>())
+        val seenLinkKeys = HashSet<Triple<String, Int, String>>()
+        val seenSubKeys = HashSet<Pair<String, String>>()
 
         try {
             api.loadLinks(
                 data = data,
                 isCasting = false,
-                subtitleCallback = { sub -> subtitles.add(sub) },
-                callback = { link -> links.add(link) }
+                subtitleCallback = { sub ->
+                    val isNew = synchronized(subtitles) {
+                        subtitles.add(sub)
+                        seenSubKeys.add(Pair(sub.url, sub.lang))
+                    }
+                    if (isNew && streamId != null) {
+                        emitLoadLinksProgress(streamId = streamId, subtitle = sub.toSubtitleTrackDto())
+                    }
+                },
+                callback = { link ->
+                    val isNew = synchronized(links) {
+                        links.add(link)
+                        seenLinkKeys.add(Triple(link.url, link.quality, link.name))
+                    }
+                    if (isNew && streamId != null) {
+                        emitLoadLinksProgress(streamId = streamId, link = link.toStreamLinkDto())
+                    }
+                }
             )
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -245,6 +273,30 @@ class RpcDispatcher(
             subtitles.distinctBy { Pair(it.url, it.lang) }.map { it.toSubtitleTrackDto() }
         }
         return LoadLinksResultDto(links = linkDtos, subtitles = subDtos)
+    }
+
+    private fun emitLoadLinksProgress(
+        streamId: String,
+        link: StreamLinkDto? = null,
+        subtitle: SubtitleTrackDto? = null
+    ) {
+        val paramsMap = linkedMapOf<String, Any?>("streamId" to streamId)
+        if (link != null) {
+            paramsMap["link"] = link
+        }
+        if (subtitle != null) {
+            paramsMap["subtitle"] = subtitle
+        }
+        val notification = linkedMapOf<String, Any?>(
+            "jsonrpc" to "2.0",
+            "method" to "loadLinksProgress",
+            "params" to paramsMap
+        )
+        try {
+            emitNotification(mapper.writeValueAsString(notification))
+        } catch (t: Throwable) {
+            System.err.println("[RpcDispatcher] Failed to emit loadLinksProgress: ${t.message}")
+        }
     }
 
     private fun JsonNode.requiredText(field: String): String {

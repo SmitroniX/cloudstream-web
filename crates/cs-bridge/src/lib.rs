@@ -15,7 +15,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{broadcast, oneshot, Mutex};
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
@@ -120,6 +120,12 @@ pub struct LoadPluginResult {
     pub extractors: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarNotification {
+    pub method: String,
+    pub params: serde_json::Value,
+}
+
 struct ProcessHandles {
     child: Arc<std::sync::Mutex<Option<Child>>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
@@ -155,6 +161,7 @@ pub struct SidecarBridge {
     cached_counts: Arc<Mutex<(usize, usize)>>,
     process: Arc<Mutex<Option<ProcessHandles>>>,
     restart_lock: Arc<Mutex<()>>,
+    notification_tx: broadcast::Sender<SidecarNotification>,
     next_id: AtomicU64,
     shutting_down: AtomicBool,
 }
@@ -202,6 +209,8 @@ impl SidecarBridge {
             config.bundled_java_path.as_deref(),
         )?);
 
+        let (notification_tx, _) = broadcast::channel(256);
+
         let bridge = Self {
             jar_path,
             data_dir,
@@ -215,6 +224,7 @@ impl SidecarBridge {
             cached_counts: Arc::new(Mutex::new((0, 0))),
             process: Arc::new(Mutex::new(None)),
             restart_lock: Arc::new(Mutex::new(())),
+            notification_tx,
             next_id: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
         };
@@ -381,15 +391,28 @@ impl SidecarBridge {
         .await
     }
 
+    pub fn subscribe_notifications(&self) -> broadcast::Receiver<SidecarNotification> {
+        self.notification_tx.subscribe()
+    }
+
     pub async fn load_links(&self, api_name: &str, data: &str) -> Result<LoadLinksResult> {
-        self.call(
-            "loadLinks",
-            json!({
-                "apiName": api_name,
-                "data": data,
-            }),
-        )
-        .await
+        self.load_links_streaming(api_name, data, None).await
+    }
+
+    pub async fn load_links_streaming(
+        &self,
+        api_name: &str,
+        data: &str,
+        stream_id: Option<&str>,
+    ) -> Result<LoadLinksResult> {
+        let mut params = json!({
+            "apiName": api_name,
+            "data": data,
+        });
+        if let Some(id) = stream_id.map(str::trim).filter(|s| !s.is_empty()) {
+            params["streamId"] = Value::String(id.to_string());
+        }
+        self.call("loadLinks", params).await
     }
 
     pub async fn get_plugin_settings(&self, plugin_id: &str) -> Result<PluginSettings> {
@@ -614,6 +637,7 @@ impl SidecarBridge {
             let last_error = Arc::clone(&self.last_error);
             let logs = Arc::clone(&self.logs);
             let child_arc = Arc::clone(&child_arc);
+            let notification_tx = self.notification_tx.clone();
 
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout).lines();
@@ -630,6 +654,16 @@ impl SidecarBridge {
                             continue;
                         }
                     };
+                    if parsed.get("id").is_none() {
+                        if let Some(method) = parsed.get("method").and_then(|v| v.as_str()) {
+                            let params = parsed.get("params").cloned().unwrap_or(Value::Null);
+                            let _ = notification_tx.send(SidecarNotification {
+                                method: method.to_string(),
+                                params,
+                            });
+                            continue;
+                        }
+                    }
                     let Some(id) = parsed.get("id").and_then(|v| v.as_u64()) else {
                         debug!("JSON-RPC message without numeric id: {trimmed}");
                         continue;
@@ -887,4 +921,178 @@ pub fn discover_java(java_override: Option<&Path>, bundled_java: Option<&Path>) 
     Err(anyhow!(BridgeError::JavaNotFound(
         "Could not locate java executable in settings, JAVA_HOME, or PATH".into()
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::TempDir;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    #[tokio::test]
+    async fn test_load_links_streaming_emits_unique_notifications() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let jar_path = manifest_dir
+            .join("..")
+            .join("..")
+            .join("cs3-runtime")
+            .join("build")
+            .join("libs")
+            .join("cs3-runtime-all.jar");
+        assert!(
+            jar_path.is_file(),
+            "Expected cs3-runtime-all.jar at {}",
+            jar_path.display()
+        );
+
+        let temp = TempDir::new().unwrap();
+        let src_dir = temp.path().join("src").join("com").join("streamtest");
+        let out_dir = temp.path().join("out");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let java_source = r#"
+package com.streamtest;
+
+import android.content.Context;
+import com.lagradost.cloudstream3.*;
+import com.lagradost.cloudstream3.plugins.CloudstreamPlugin;
+import com.lagradost.cloudstream3.plugins.Plugin;
+import com.lagradost.cloudstream3.utils.ExtractorLink;
+import com.lagradost.cloudstream3.utils.ExtractorLinkType;
+import com.lagradost.cloudstream3.utils.Qualities;
+import kotlin.Unit;
+import kotlin.coroutines.Continuation;
+import kotlin.jvm.functions.Function1;
+import java.util.*;
+
+@CloudstreamPlugin
+public class StreamTestPlugin extends Plugin {
+    @Override
+    public void load(Context context) {
+        registerMainAPI(new StreamTestApi());
+    }
+}
+
+class StreamTestApi extends MainAPI {
+    StreamTestApi() {
+        setName("StreamTestApi");
+        setMainUrl("https://streamtest.example.com");
+        setLang("en");
+        setSupportedTypes(new HashSet<>(Collections.singletonList(TvType.Movie)));
+    }
+
+    @Override
+    public Object loadLinks(
+        String data,
+        boolean isCasting,
+        Function1<? super SubtitleFile, Unit> subtitleCallback,
+        Function1<? super ExtractorLink, Unit> callback,
+        Continuation<? super Boolean> cont
+    ) {
+        subtitleCallback.invoke(new SubtitleFile("English", "https://streamtest.example.com/en.srt", Collections.emptyMap()));
+        subtitleCallback.invoke(new SubtitleFile("English", "https://streamtest.example.com/en.srt", Collections.emptyMap()));
+        ExtractorLink link = new ExtractorLink(
+            "TestSource",
+            "TestSource 1080p",
+            "https://streamtest.example.com/video.m3u8",
+            "https://streamtest.example.com/",
+            Qualities.P1080.getValue(),
+            ExtractorLinkType.M3U8,
+            Collections.emptyMap(),
+            null,
+            true,
+            false
+        );
+        callback.invoke(link);
+        callback.invoke(link);
+        return Boolean.TRUE;
+    }
+}
+"#;
+
+        let java_file = src_dir.join("StreamTestPlugin.java");
+        std::fs::write(&java_file, java_source).unwrap();
+
+        let java_bin = discover_java(None, None).expect("java must be installed");
+        let javac_name = if cfg!(windows) { "javac.exe" } else { "javac" };
+        let javac_bin = java_bin.with_file_name(javac_name);
+        let output = std::process::Command::new(&javac_bin)
+            .arg("-cp")
+            .arg(&jar_path)
+            .arg("-d")
+            .arg(&out_dir)
+            .arg(&java_file)
+            .output()
+            .expect("Failed to run javac");
+        assert!(
+            output.status.success(),
+            "javac failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let cs3_path = temp.path().join("StreamTestPlugin.cs3");
+        let file = std::fs::File::create(&cs3_path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        zip.start_file("manifest.json", opts).unwrap();
+        zip.write_all(
+            br#"{"name":"StreamTestPlugin","pluginClassName":"com.streamtest.StreamTestPlugin","version":1}"#,
+        )
+        .unwrap();
+        for entry in std::fs::read_dir(out_dir.join("com").join("streamtest")).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.is_file() {
+                let name = format!("com/streamtest/{}", entry.file_name().to_string_lossy());
+                zip.start_file(name, opts).unwrap();
+                zip.write_all(&std::fs::read(&path).unwrap()).unwrap();
+            }
+        }
+        zip.finish().unwrap();
+
+        let bridge = SidecarBridge::start(
+            jar_path,
+            temp.path().join("data"),
+            temp.path().join("cache"),
+            None,
+        )
+        .await
+        .unwrap();
+        bridge
+            .load_plugin("stream_test", &cs3_path)
+            .await
+            .unwrap();
+
+        let mut rx = bridge.subscribe_notifications();
+        let res = bridge
+            .load_links_streaming("StreamTestApi", "ep1", Some("sid-42"))
+            .await
+            .unwrap();
+        assert_eq!(res.links.len(), 1);
+        assert_eq!(res.subtitles.len(), 1);
+
+        let mut received = Vec::new();
+        while let Ok(Ok(notif)) =
+            tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+        {
+            received.push(notif);
+        }
+
+        assert_eq!(
+            received.len(),
+            2,
+            "Expected exactly 1 unique subtitle and 1 unique link notification, got: {received:?}"
+        );
+        assert!(received.iter().all(|n| n.method == "loadLinksProgress"));
+        assert!(received
+            .iter()
+            .all(|n| n.params.get("streamId").and_then(|v| v.as_str()) == Some("sid-42")));
+        assert!(received.iter().any(|n| n.params.get("subtitle").is_some()));
+        assert!(received.iter().any(|n| n.params.get("link").is_some()));
+
+        bridge.shutdown().await.unwrap();
+    }
 }

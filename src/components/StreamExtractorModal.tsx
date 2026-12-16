@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import {
   AlertTriangle,
   Captions,
@@ -17,9 +18,15 @@ import type {
   Episode,
   LoadLinksResult,
   StreamLink,
+  StreamLinkFoundEvent,
+  SubtitleTrack,
 } from '../types/cloudstream';
 import { extractErrorMessage, qualityLabel } from '../utils/format';
-import { isPlayableStreamLink, pickBestStreamIndex } from '../utils/stream';
+import {
+  getEffectivePreferredQuality,
+  isPlayableStreamLink,
+  pickBestStreamIndexForSpeed,
+} from '../utils/stream';
 
 interface StreamExtractorModalProps {
   apiName: string;
@@ -52,7 +59,13 @@ export function StreamExtractorModal({
   autoPlayIfBuiltin = true,
   onClose,
 }: StreamExtractorModalProps) {
-  const { settings, startPlayback, notify, setActiveTab } = useApp();
+  const {
+    settings,
+    startPlayback,
+    registerStreamExtraction,
+    notify,
+    setActiveTab,
+  } = useApp();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<LoadLinksResult | null>(null);
@@ -73,72 +86,230 @@ export function StreamExtractorModal({
   const preferredQualityRef = useRef(settings.preferredQuality);
   preferredQualityRef.current = settings.preferredQuality;
 
+  const streamPerformanceModeRef = useRef(settings.streamPerformanceMode);
+  streamPerformanceModeRef.current = settings.streamPerformanceMode;
+
   const startPlaybackRef = useRef(startPlayback);
   startPlaybackRef.current = startPlayback;
+
+  const registerStreamExtractionRef = useRef(registerStreamExtraction);
+  registerStreamExtractionRef.current = registerStreamExtraction;
+
+  const activeExtractionRef = useRef<{
+    streamId: string;
+    promise: Promise<LoadLinksResult>;
+    finished: boolean;
+  } | null>(null);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
     let active = true;
+    let unlisten: (() => void) | null = null;
+    let fallbackTimer: number | null = null;
+    let launched = false;
+    let extractionFinished = false;
+    const discoveredLinks: StreamLink[] = [];
+    const discoveredLinkUrls = new Set<string>();
+    const discoveredSubtitles: SubtitleTrack[] = [];
+    const discoveredSubUrls = new Set<string>();
+
+    const streamId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `stream-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+
     setLoading(true);
     setError(null);
+    setResult(null);
     setAutoLaunched(false);
 
-    Promise.all([
-      api.getStreamLinks(apiName, episodeData),
-      api.detectExternalPlayers().catch(() => [] as DetectedPlayer[]),
-    ])
-      .then(([linksRes, detected]) => {
+    const sortLinks = (links: StreamLink[]): StreamLink[] =>
+      [...links].sort((a, b) => (b.quality || 0) - (a.quality || 0));
+
+    const addLink = (link: StreamLink): boolean => {
+      if (!link?.url || discoveredLinkUrls.has(link.url)) return false;
+      discoveredLinkUrls.add(link.url);
+      discoveredLinks.push(link);
+      return true;
+    };
+
+    const addSubtitle = (sub: SubtitleTrack): boolean => {
+      if (!sub?.url || discoveredSubUrls.has(sub.url)) return false;
+      discoveredSubUrls.add(sub.url);
+      discoveredSubtitles.push(sub);
+      return true;
+    };
+
+    const matchesTargetQuality = (
+      link: StreamLink,
+      targetQuality: number,
+    ): boolean => {
+      if (!isPlayableStreamLink(link)) return false;
+      if (targetQuality <= 0) return true;
+      const q = link.quality || 0;
+      if (targetQuality >= 2160) return q >= 2160;
+      return q === targetQuality;
+    };
+
+    let linksPromise: Promise<LoadLinksResult> | null = null;
+
+    const launchPlaybackNow = (stillExtracting: boolean) => {
+      if (!active || launched) return;
+      const sorted = sortLinks(discoveredLinks);
+      const bestIdx = pickBestStreamIndexForSpeed(
+        sorted,
+        preferredQualityRef.current,
+        streamPerformanceModeRef.current,
+      );
+      if (bestIdx < 0) return;
+
+      launched = true;
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      setAutoLaunched(true);
+      if (stillExtracting && linksPromise) {
+        registerStreamExtractionRef.current(streamId, linksPromise);
+      }
+      onCloseRef.current();
+      startPlaybackRef.current({
+        apiName,
+        mediaUrl,
+        title,
+        posterUrl,
+        episodeData,
+        episodeName,
+        season,
+        episode,
+        links: sorted,
+        subtitles: [...discoveredSubtitles],
+        selectedLinkIndex: bestIdx,
+        startSecs,
+        episodes,
+        currentEpisodeIndex,
+        extractionStreamId: stillExtracting ? streamId : null,
+        extractingMore: stillExtracting,
+      });
+    };
+
+    const run = async () => {
+      if (api.isTauriEnv()) {
+        try {
+          const fn = await listen<StreamLinkFoundEvent>(
+            'stream-link-found',
+            (event) => {
+              if (!active) return;
+              const payload = event.payload;
+              if (!payload || payload.streamId !== streamId) return;
+
+              let changed = false;
+              if (payload.link && addLink(payload.link)) {
+                changed = true;
+              }
+              if (payload.subtitle && addSubtitle(payload.subtitle)) {
+                changed = true;
+              }
+              if (!changed) return;
+
+              if (!shouldAutoPlayRef.current) {
+                setResult({
+                  links: sortLinks(discoveredLinks),
+                  subtitles: [...discoveredSubtitles],
+                });
+                return;
+              }
+
+              if (!launched && payload.link && isPlayableStreamLink(payload.link)) {
+                const targetQuality = getEffectivePreferredQuality(
+                  preferredQualityRef.current,
+                  streamPerformanceModeRef.current,
+                );
+                if (matchesTargetQuality(payload.link, targetQuality)) {
+                  launchPlaybackNow(!extractionFinished);
+                } else if (fallbackTimer === null) {
+                  fallbackTimer = window.setTimeout(() => {
+                    fallbackTimer = null;
+                    launchPlaybackNow(!extractionFinished);
+                  }, 1500);
+                }
+              }
+            },
+          );
+          if (!active) {
+            fn();
+            return;
+          }
+          unlisten = fn;
+        } catch {
+          // ignore listener setup errors
+        }
+      }
+
+      if (!active) return;
+      linksPromise = api.getStreamLinks(apiName, episodeData, streamId);
+      activeExtractionRef.current = {
+        streamId,
+        promise: linksPromise,
+        finished: false,
+      };
+
+      try {
+        const [linksRes, detected] = await Promise.all([
+          linksPromise,
+          api.detectExternalPlayers().catch(() => [] as DetectedPlayer[]),
+        ]);
+        extractionFinished = true;
+        if (activeExtractionRef.current?.streamId === streamId) {
+          activeExtractionRef.current.finished = true;
+        }
         if (!active) return;
-        const sortedLinks = [...linksRes.links].sort(
-          (a, b) => (b.quality || 0) - (a.quality || 0),
-        );
+
+        for (const l of linksRes.links ?? []) addLink(l);
+        for (const s of linksRes.subtitles ?? []) addSubtitle(s);
+
+        const sortedLinks = sortLinks(discoveredLinks);
+        const subtitles = [...discoveredSubtitles];
         setServerFilter('all');
-        const subtitles = linksRes.subtitles ?? [];
         setResult({
           links: sortedLinks,
           subtitles,
         });
         setPlayers(detected);
 
-        if (shouldAutoPlayRef.current && sortedLinks.length > 0) {
-          const bestIdx = pickBestStreamIndex(
-            sortedLinks,
-            preferredQualityRef.current,
-          );
-          if (bestIdx >= 0) {
-            setAutoLaunched(true);
-            onCloseRef.current();
-            startPlaybackRef.current({
-              apiName,
-              mediaUrl,
-              title,
-              posterUrl,
-              episodeData,
-              episodeName,
-              season,
-              episode,
-              links: sortedLinks,
-              subtitles,
-              selectedLinkIndex: bestIdx,
-              startSecs,
-              episodes,
-              currentEpisodeIndex,
-            });
-          }
+        if (shouldAutoPlayRef.current && !launched && sortedLinks.length > 0) {
+          launchPlaybackNow(false);
         }
-      })
-      .catch((err) => {
+      } catch (err) {
+        extractionFinished = true;
+        if (activeExtractionRef.current?.streamId === streamId) {
+          activeExtractionRef.current.finished = true;
+        }
         if (!active) return;
+        if (fallbackTimer !== null) {
+          window.clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
         setError(extractErrorMessage(err));
-      })
-      .finally(() => {
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    };
+
+    void run();
 
     return () => {
       active = false;
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (unlisten) {
+        unlisten();
+        unlisten = null;
+      }
     };
   }, [
     apiName,
@@ -157,6 +328,11 @@ export function StreamExtractorModal({
 
   const handlePlayBuiltin = (index: number) => {
     if (!result) return;
+    const activeExt = activeExtractionRef.current;
+    const stillExtracting = Boolean(activeExt && !activeExt.finished);
+    if (stillExtracting && activeExt) {
+      registerStreamExtraction(activeExt.streamId, activeExt.promise);
+    }
     onClose();
     startPlayback({
       apiName,
@@ -173,6 +349,8 @@ export function StreamExtractorModal({
       startSecs,
       episodes,
       currentEpisodeIndex,
+      extractionStreamId: stillExtracting ? activeExt!.streamId : null,
+      extractingMore: stillExtracting,
     });
   };
 
@@ -282,12 +460,20 @@ export function StreamExtractorModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.07] px-5 py-4">
           <div className="min-w-0">
-            <h2 className="truncate text-base font-semibold text-white">
-              Select Stream Source
-              {result && result.links.length > 0
-                ? ` (${result.links.length} ${result.links.length === 1 ? 'server' : 'servers'})`
-                : ''}
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="truncate text-base font-semibold text-white">
+                Select Stream Source
+                {result && result.links.length > 0
+                  ? ` (${result.links.length} ${result.links.length === 1 ? 'server' : 'servers'})`
+                  : ''}
+              </h2>
+              {loading && result && result.links.length > 0 && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] text-slate-300">
+                  <Loader2 className="h-3 w-3 animate-spin text-[var(--accent-brand)]" />
+                  Scanning...
+                </span>
+              )}
+            </div>
             <p className="truncate text-xs text-slate-400">
               {title}
               {episodeName ? ` · ${episodeName}` : ''}
@@ -304,7 +490,7 @@ export function StreamExtractorModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5">
-          {loading ? (
+          {loading && (!result || result.links.length === 0) ? (
             <div className="flex flex-col items-center justify-center py-14 text-slate-400">
               <Loader2 className="mb-3 h-7 w-7 animate-spin text-[var(--accent-brand)]" />
               <p className="text-sm">Extracting stream links from {apiName}...</p>

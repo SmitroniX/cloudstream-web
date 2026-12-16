@@ -10,6 +10,8 @@ import {
   type LibraryItem,
   type LoadLinksResult,
   type MediaDetails,
+  type NativePlayerAvailability,
+  type NativePlayerOpenRequest,
   type PluginSettings,
   type ProviderInfo,
   type RepoPreview,
@@ -220,8 +222,13 @@ export async function getMediaDetails(
 export async function getStreamLinks(
   apiName: string,
   data: string,
+  streamId?: string | null,
 ): Promise<LoadLinksResult> {
-  return call<LoadLinksResult>('get_stream_links', { apiName, data });
+  return call<LoadLinksResult>('get_stream_links', {
+    apiName,
+    data,
+    streamId: streamId ?? null,
+  });
 }
 
 // Local proxy & streaming commands
@@ -294,6 +301,45 @@ export async function createSubtitleUrl(
     url,
     headers: headers ?? null,
   });
+}
+
+// Native libmpv 4K player commands
+export async function nativePlayerAvailable(): Promise<NativePlayerAvailability> {
+  if (!isTauriEnv()) {
+    return { available: false, path: null, backend: 'libmpv' };
+  }
+  return call<NativePlayerAvailability>('native_player_available');
+}
+
+export async function nativePlayerOpen(
+  req: NativePlayerOpenRequest,
+): Promise<void> {
+  return call<void>('native_player_open', { req });
+}
+
+export async function nativePlayerCommand(
+  action: string,
+  value?: unknown,
+): Promise<void> {
+  return call<void>('native_player_command', {
+    action,
+    value: value === undefined ? null : value,
+  });
+}
+
+export async function nativePlayerClose(): Promise<void> {
+  if (!isTauriEnv()) return;
+  return call<void>('native_player_close');
+}
+
+export async function setWindowFullscreen(fullscreen: boolean): Promise<void> {
+  if (!isTauriEnv()) return;
+  return call<void>('set_window_fullscreen', { fullscreen });
+}
+
+export async function isWindowFullscreen(): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  return call<boolean>('is_window_fullscreen');
 }
 
 const imageProxyCache = new Map<string, string>();

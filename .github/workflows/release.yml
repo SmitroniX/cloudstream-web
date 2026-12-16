@@ -106,20 +106,61 @@ jobs:
           echo "$RESP"
           echo "$RESP" | grep -q '"ok":true'
 
-      - name: Stage minimized JRE and create embedded-runtime.zip (Windows)
+      - name: Stage minimized JRE, libmpv-2.dll, and create embedded-runtime.zip (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           if (Test-Path target/runtime-stage) { Remove-Item -Recurse -Force target/runtime-stage }
           if (Test-Path src-tauri/resources/jre) { Remove-Item -Recurse -Force src-tauri/resources/jre }
           if (Test-Path src-tauri/resources/cs3-runtime-all.jar) { Remove-Item -Force src-tauri/resources/cs3-runtime-all.jar }
+          if (Test-Path src-tauri/resources/libmpv-2.dll) { Remove-Item -Force src-tauri/resources/libmpv-2.dll }
           if (Test-Path src-tauri/embedded-runtime.zip) { Remove-Item -Force src-tauri/embedded-runtime.zip }
           New-Item -ItemType Directory -Force -Path target/runtime-stage | Out-Null
+          New-Item -ItemType Directory -Force -Path target/native-deps | Out-Null
+
+          $nativeDll = "target/native-deps/libmpv-2.dll"
+          if (-not (Test-Path $nativeDll -PathType Leaf) -or ((Get-Item $nativeDll).Length -le 10MB)) {
+            $headers = @{ "User-Agent" = "CloudStreamDesktop-CI" }
+            if ($env:GITHUB_TOKEN) {
+              $headers["Authorization"] = "Bearer $env:GITHUB_TOKEN"
+            }
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers $headers
+            $asset = $rel.assets | Where-Object {
+              $_.name -like "mpv-dev-x86_64-*.7z" -and $_.name -notlike "*v3*" -and $_.name -notlike "*lgpl*"
+            } | Select-Object -First 1
+            if (-not $asset) {
+              throw "Could not find mpv-dev-x86_64-*.7z in zhongfly/mpv-winbuild latest release"
+            }
+            $archivePath = "target/native-deps/mpv-dev.7z"
+            $extractTmp = "target/native-deps/extract"
+            if (Test-Path $extractTmp) { Remove-Item -Recurse -Force $extractTmp }
+            New-Item -ItemType Directory -Force -Path $extractTmp | Out-Null
+            Write-Host "Downloading $($asset.name)..."
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archivePath -Headers $headers -UseBasicParsing
+            & tar.exe -xf $archivePath -C $extractTmp
+            if ($LASTEXITCODE -ne 0) {
+              throw "tar.exe failed extracting $archivePath (exit=$LASTEXITCODE)"
+            }
+            $found = Get-ChildItem -Path $extractTmp -Recurse -Filter "libmpv-2.dll" -File | Select-Object -First 1
+            if (-not $found) {
+              throw "libmpv-2.dll not found inside $($asset.name)"
+            }
+            Copy-Item -Force $found.FullName $nativeDll
+            Remove-Item -Recurse -Force $extractTmp
+            Remove-Item -Force $archivePath
+          }
+          if ((Get-Item $nativeDll).Length -le 10MB) {
+            throw "libmpv-2.dll size validation failed"
+          }
+
           & "$env:JAVA_HOME\bin\jlink.exe" `
             --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported `
             --strip-debug --no-man-pages --no-header-files --compress=zip-6 `
             --output target/runtime-stage/jre
           Copy-Item -Force cs3-runtime/build/libs/cs3-runtime-all.jar target/runtime-stage/cs3-runtime-all.jar
+          Copy-Item -Force $nativeDll target/runtime-stage/libmpv-2.dll
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::CreateFromDirectory(
             (Resolve-Path target/runtime-stage).Path,

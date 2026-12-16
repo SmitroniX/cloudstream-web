@@ -16,9 +16,10 @@ use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+use crate::native_player::NativePlayerController;
 use crate::runtime_extract::{self, ExtractedRuntime};
 
-const DEFAULT_HTTP_USER_AGENT: &str = "CloudStreamDesktop/0.2.3";
+const DEFAULT_HTTP_USER_AGENT: &str = "CloudStreamDesktop/0.2.4";
 
 /// Startup progress state exposed to the frontend via `get_runtime_boot_state`
 /// and `"runtime-status"` events.
@@ -47,6 +48,7 @@ pub struct AppState {
     pub pending_deep_link: std::sync::Mutex<Option<String>>,
     pub boot_state: std::sync::Mutex<RuntimeBootState>,
     pub extracted_runtime: std::sync::Mutex<Option<ExtractedRuntime>>,
+    pub native_player: Arc<NativePlayerController>,
 }
 
 impl AppState {
@@ -113,6 +115,7 @@ impl AppState {
                 percent: 5,
             }),
             extracted_runtime: std::sync::Mutex::new(None),
+            native_player: Arc::new(NativePlayerController::new()),
         })
     }
 
@@ -453,6 +456,33 @@ impl AppState {
         {
             Ok(bridge) => {
                 let bridge = Arc::new(bridge);
+                let mut rx = bridge.subscribe_notifications();
+                let notif_app = effective_handle
+                    .cloned()
+                    .unwrap_or_else(|| self.app_handle.clone());
+                tokio::spawn(async move {
+                    loop {
+                        match rx.recv().await {
+                            Ok(notif) => {
+                                if notif.method == "loadLinksProgress" {
+                                    if let Err(err) = notif_app.emit_to(
+                                        "main",
+                                        "stream-link-found",
+                                        &notif.params,
+                                    ) {
+                                        warn!("Failed emitting stream-link-found event: {err}");
+                                    }
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                                warn!(
+                                    "Sidecar notification listener lagged by {skipped} messages"
+                                );
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                });
                 *self.last_runtime_error.write().await = None;
                 *self.last_runtime_logs.write().await = Vec::new();
                 *self.bridge.write().await = Some(Arc::clone(&bridge));
@@ -579,8 +609,18 @@ impl AppState {
         *guard = Some(handle);
     }
 
-    /// Cleanly terminates background tasks and the JVM sidecar on application exit.
+    /// Returns a snapshot of the extracted embedded runtime paths, if any.
+    pub fn extracted_runtime_snapshot(&self) -> Option<ExtractedRuntime> {
+        self.extracted_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Cleanly terminates background tasks, native player, and the JVM sidecar on application exit.
     pub async fn shutdown(&self) {
+        self.native_player.close();
+
         if let Some(task) = self.mpv_ipc_task.lock().await.take() {
             task.abort();
         }

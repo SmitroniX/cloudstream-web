@@ -2,6 +2,15 @@
 
 All notable changes to **CloudStream Desktop** are documented in this file.
 
+## [0.2.4] - 2026-12-16
+
+### Embedded Native 4K Player (`libmpv`), Native Fullscreen & Instant Stream Start
+- **Embedded Hardware-Accelerated `libmpv` Core:** Bundled `libmpv-2.dll` inside the standalone package and integrated dynamic `libmpv` FFI (`native_player.rs`) inside the main app window with zero-copy D3D11VA hardware decoding (`hwdec=d3d11va,auto-safe`), `profile=fast`, bilinear low-overhead scaling, `vd-lavc-dr`, native MKV/HEVC/AV1/AC-3/E-AC-3/DTS/TrueHD decoding, embedded & external ASS/SRT/VTT/PGS captions, instant audio/subtitle/quality track switching, 0ms A/V sync (`video-sync=audio`), and instant precise 4K scrubbing (`hr-seek=yes`), with automatic fallback and a live **Native 4K / Web Player** switcher in the player HUD.
+- **Opaque Loading Curtain (No Desktop Flash):** Added `videoReady` (`vo-configured`) tracking so the player keeps an opaque black cinema backdrop while buffering/loading frames and only exposes the transparent `libmpv` surface once video renders.
+- **Fixed Fullscreen Video Rendering:** Replaced DOM element fullscreen with Tauri native window fullscreen (`set_window_fullscreen` / `is_window_fullscreen`) across the Fullscreen button, double-click, `F`, `Escape`, and close actions so fullscreen playback never goes black.
+- **Instant Speed-Aware Play & Progressive Server Discovery:** Added streaming `loadLinksProgress` sidecar notifications (`"stream-link-found"`) with `12s` per-extractor timeouts, speed-adapted automatic stream selection (`pickBestStreamIndexForSpeed`), and live background merging of remaining servers and subtitles into the active player session (`Scanning more servers...`).
+- **Faster 4K Engine & Zero-RTT Startup:** Upgraded `cs-proxy` `TurboPrefetcher` to pre-cache Chunk 0 (`0..2 MiB`) during the initial range probe, and switched `libmpv` state polling to `240 ms` with event-driven `track-list` caching (`FILE_LOADED` / `TRACKS_CHANGED`) to eliminate periodic UI/IPC stalls.
+
 ## [0.2.3] - 2026-12-16
 
 ### 4K Turbo Streaming Engine, DoH Bypass, Sync & Resume Fixes

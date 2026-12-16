@@ -66,14 +66,6 @@ fun main(args: Array<String>) {
         allowInsecureSsl = allowInsecureSsl
     )
 
-    val loader = Cs3Loader(dataDir = dataDir, cacheDir = cacheDir)
-    val running = AtomicBoolean(true)
-    val dispatcher = RpcDispatcher(loader = loader) {
-        running.set(false)
-    }
-
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val inFlight = java.util.Collections.synchronizedSet(mutableSetOf<kotlinx.coroutines.Job>())
     val outLock = Any()
 
     fun sendLine(json: String) {
@@ -83,6 +75,17 @@ fun main(args: Array<String>) {
             rpcOut.flush()
         }
     }
+
+    val loader = Cs3Loader(dataDir = dataDir, cacheDir = cacheDir)
+    val running = AtomicBoolean(true)
+    val dispatcher = RpcDispatcher(
+        loader = loader,
+        emitNotification = ::sendLine,
+        onShutdown = { running.set(false) }
+    )
+
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val inFlight = java.util.Collections.synchronizedSet(mutableSetOf<kotlinx.coroutines.Job>())
 
     val shutdownPattern = Regex("\"method\"\\s*:\\s*\"shutdown\"")
     val reader = BufferedReader(InputStreamReader(System.`in`, StandardCharsets.UTF_8))

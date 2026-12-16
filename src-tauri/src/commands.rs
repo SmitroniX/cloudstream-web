@@ -16,6 +16,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::task::JoinSet;
 use tracing::warn;
 
+use crate::native_player::{NativePlayerAvailability, NativePlayerOpenRequest};
 use crate::player;
 use crate::state::{AppState, RuntimeBootState};
 
@@ -419,9 +420,13 @@ pub async fn get_stream_links(
     state: State<'_, AppState>,
     api_name: String,
     data: String,
+    stream_id: Option<String>,
 ) -> Result<LoadLinksResult, String> {
     let bridge = state.require_bridge().await?;
-    bridge.load_links(&api_name, &data).await.map_err(err_str)
+    bridge
+        .load_links_streaming(&api_name, &data, stream_id.as_deref())
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -552,6 +557,71 @@ pub async fn launch_external_player(
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub async fn native_player_available(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<NativePlayerAvailability, String> {
+    let controller = Arc::clone(&state.native_player);
+    let extracted = state.extracted_runtime_snapshot();
+    tokio::task::spawn_blocking(move || controller.availability(Some(&app), extracted.as_ref()))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn native_player_open(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut req: NativePlayerOpenRequest,
+) -> Result<(), String> {
+    if req.allow_insecure_ssl.is_none() || req.stream_performance_mode.is_none() {
+        if let Ok(settings) = state.db.get_settings() {
+            if req.allow_insecure_ssl.is_none() {
+                req.allow_insecure_ssl = Some(settings.allow_insecure_ssl);
+            }
+            if req.stream_performance_mode.is_none() {
+                req.stream_performance_mode = Some(settings.stream_performance_mode);
+            }
+        }
+    }
+    let controller = Arc::clone(&state.native_player);
+    let extracted = state.extracted_runtime_snapshot();
+    tokio::task::spawn_blocking(move || controller.open(&app, extracted.as_ref(), req))
+        .await
+        .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn native_player_command(
+    state: State<'_, AppState>,
+    action: String,
+    value: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let controller = Arc::clone(&state.native_player);
+    tokio::task::spawn_blocking(move || controller.command(&action, value))
+        .await
+        .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn native_player_close(state: State<'_, AppState>) -> Result<(), String> {
+    let controller = Arc::clone(&state.native_player);
+    tokio::task::spawn_blocking(move || controller.close())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn set_window_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<(), String> {
+    window.set_fullscreen(fullscreen).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn is_window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    window.is_fullscreen().map_err(err_str)
 }
 
 #[tauri::command]

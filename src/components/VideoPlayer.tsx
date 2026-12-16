@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import Hls from 'hls.js';
 import {
   ArrowLeft,
@@ -7,6 +8,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Cpu,
   ExternalLink,
   FastForward,
   Gauge,
@@ -29,13 +31,20 @@ import * as api from '../api/tauri';
 import { useApp, type PlaybackSession } from '../context/AppContext';
 import { useWatchTogether } from '../context/WatchTogetherContext';
 import type {
+  NativeExternalSubtitle,
+  NativePlayerState,
+  NativePlayerTrack,
   ResizeMode,
   StreamMediaInfo,
   StreamPerformanceMode,
   StreamStatsSnapshot,
 } from '../types/cloudstream';
 import { extractErrorMessage, formatDuration, qualityLabel } from '../utils/format';
-import { isPlayableStreamLink, pickBestStreamIndex } from '../utils/stream';
+import {
+  isPlayableStreamLink,
+  pickBestStreamIndexForSpeed,
+  recordMeasuredBandwidthBps,
+} from '../utils/stream';
 
 interface VideoPlayerProps {
   session: PlaybackSession;
@@ -162,6 +171,57 @@ function formatAudioTrackLabel(
   ].filter(Boolean);
   return parts.join(' · ');
 }
+
+function formatNativeTrackLabel(
+  track: NativePlayerTrack,
+  idx: number,
+  kind: 'audio' | 'sub',
+): string {
+  const lang = track.lang ? track.lang.toUpperCase() : '';
+  const fallback =
+    kind === 'audio'
+      ? lang
+        ? `Audio (${lang})`
+        : `Track ${idx + 1}`
+      : lang
+      ? `Subtitles (${lang})`
+      : `Subtitle ${idx + 1}`;
+  const parts = [
+    track.title || fallback,
+    lang && !track.title?.toUpperCase().includes(lang) ? lang : null,
+    track.codec ? track.codec.toUpperCase() : null,
+    kind === 'audio' && track.channels ? `${track.channels}ch` : null,
+  ].filter(Boolean);
+  return parts.join(' · ');
+}
+
+function formatNativeVideoLabel(track: NativePlayerTrack, idx: number): string {
+  const res =
+    track.height && track.height >= 2160
+      ? '4K'
+      : track.height && track.height > 0
+      ? `${track.height}p`
+      : track.title || `Track ${idx + 1}`;
+  return track.codec ? `${res} · ${track.codec.toUpperCase()}` : res;
+}
+
+function tracksEqual(a: NativePlayerTrack[], b: NativePlayerTrack[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].selected !== b[i].selected ||
+      a[i].title !== b[i].title ||
+      a[i].lang !== b[i].lang ||
+      a[i].width !== b[i].width ||
+      a[i].height !== b[i].height ||
+      a[i].external !== b[i].external
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 const STORAGE_VOLUME_KEY = 'cs_player_volume';
 const STORAGE_MUTED_KEY = 'cs_player_muted';
 
@@ -216,9 +276,13 @@ export function VideoPlayer({
   const [subtitleUrls, setSubtitleUrls] = useState<
     Array<{ lang: string; src: string }>
   >([]);
+  const subtitleUrlsRef = useRef<Array<{ lang: string; src: string }>>([]);
+  subtitleUrlsRef.current = subtitleUrls;
   const [selectedSubIndex, setSelectedSubIndex] = useState<number>(
     settings.autoLoadSubtitles && session.subtitles.length > 0 ? 0 : -1,
   );
+  const selectedSubIndexRef = useRef(selectedSubIndex);
+  selectedSubIndexRef.current = selectedSubIndex;
   const [activeCueLines, setActiveCueLines] = useState<string[]>([]);
   const [subtitleDelayMs, setSubtitleDelayMs] = useState<number>(
     settings.subtitleDelayMs ?? 0,
@@ -263,9 +327,23 @@ export function VideoPlayer({
   const [partyChatDraft, setPartyChatDraft] = useState('');
   const [copiedPartyCode, setCopiedPartyCode] = useState(false);
   const [nextEpBusy, setNextEpBusy] = useState(false);
+  const [nativeAvailable, setNativeAvailable] = useState<boolean | null>(null);
+  const [engineMode, setEngineMode] = useState<'native' | 'web'>('native');
+  const [nativeActive, setNativeActive] = useState(false);
+  const [nativeVideoReady, setNativeVideoReady] = useState(false);
+  const [nativeBufferingPct, setNativeBufferingPct] = useState(100);
+  const [nativeAudioTracks, setNativeAudioTracks] = useState<NativePlayerTrack[]>([]);
+  const [nativeSubtitleTracks, setNativeSubtitleTracks] = useState<NativePlayerTrack[]>([]);
+  const [nativeVideoTracks, setNativeVideoTracks] = useState<NativePlayerTrack[]>([]);
+  const [nativeSelectedAid, setNativeSelectedAid] = useState<number | null>(null);
+  const [nativeSelectedSid, setNativeSelectedSid] = useState<number | null>(null);
+  const [nativeSelectedVid, setNativeSelectedVid] = useState<number | null>(null);
+  const [nativeVideoAuto, setNativeVideoAuto] = useState(true);
+
   const suppressBroadcastUntilRef = useRef(0);
   const directSessionBaseRef = useRef<string | null>(null);
   const sessionBaseRef = useRef<string | null>(null);
+  const baseStreamSrcRef = useRef<string | null>(null);
   const remuxOffsetRef = useRef(0);
   remuxOffsetRef.current = remuxOffsetSecs;
   const isRemuxActiveRef = useRef(false);
@@ -275,12 +353,63 @@ export function VideoPlayer({
   const initialSeekAppliedRef = useRef(false);
   const scrubTimeRef = useRef<number | null>(null);
   scrubTimeRef.current = scrubTime;
+  const nativeActiveRef = useRef(false);
+  nativeActiveRef.current = nativeActive;
+  const nativeVideoReadyRef = useRef(false);
+  nativeVideoReadyRef.current = nativeVideoReady;
+  const isFullscreenRef = useRef(false);
+  isFullscreenRef.current = isFullscreen;
+  const resolvedSourceSubUrlsRef = useRef<Set<string>>(new Set());
+  const nativeOpQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const nativeEofHandledRef = useRef(false);
+  const nativeSubPrefAppliedRef = useRef(false);
+  const lastNativePausedRef = useRef<boolean | null>(null);
+  const durationRef = useRef(duration);
+  durationRef.current = duration;
+  const resizeModeRef = useRef(resizeMode);
+  resizeModeRef.current = resizeMode;
+  const subtitleDelayMsRef = useRef(subtitleDelayMs);
+  subtitleDelayMsRef.current = subtitleDelayMs;
+  const autoLoadSubtitlesRef = useRef(settings.autoLoadSubtitles);
+  autoLoadSubtitlesRef.current = settings.autoLoadSubtitles;
+  const autoPlayNextRef = useRef(settings.autoPlayNext);
+  autoPlayNextRef.current = settings.autoPlayNext;
+  const nextEpBusyRef = useRef(nextEpBusy);
+  nextEpBusyRef.current = nextEpBusy;
+  const wtRef = useRef(wt);
+  wtRef.current = wt;
+
+  const enqueueNativeOp = useCallback((fn: () => Promise<void>): Promise<void> => {
+    const next = nativeOpQueueRef.current.then(fn, fn);
+    nativeOpQueueRef.current = next;
+    return next;
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .nativePlayerAvailable()
+      .then((res) => {
+        if (!cancelled) setNativeAvailable(res.available);
+      })
+      .catch(() => {
+        if (!cancelled) setNativeAvailable(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const seekStep = Math.max(1, settings.seekStepSecs || 10);
   const skipIntroSecs = Math.max(0, settings.skipIntroSecs || 0);
   const activeLink = session.links[session.selectedLinkIndex] ?? session.links[0];
+  const activeLinkKey = activeLink
+    ? `${activeLink.url}::${activeLink.linkType ?? ''}::${activeLink.referer ?? ''}`
+    : '';
 
-  const triedIndicesRef = useRef<Set<number>>(new Set([session.selectedLinkIndex]));
+  const triedUrlsRef = useRef<Set<string>>(
+    new Set(activeLink?.url ? [activeLink.url] : []),
+  );
   const activeAttemptKeyRef = useRef<string>('');
   const handledFailureKeyRef = useRef<string | null>(null);
   const streamSrcRef = useRef<string | null>(null);
@@ -310,14 +439,16 @@ export function VideoPlayer({
   const lastCueKeyRef = useRef<string>('');
 
   useEffect(() => {
-    triedIndicesRef.current = new Set([session.selectedLinkIndex]);
+    triedUrlsRef.current = new Set(activeLink?.url ? [activeLink.url] : []);
     handledFailureKeyRef.current = null;
-  }, [session.apiName, session.mediaUrl, session.episodeData, session.links]);
+  }, [session.apiName, session.mediaUrl, session.episodeData]);
 
   useEffect(() => {
-    triedIndicesRef.current.add(session.selectedLinkIndex);
+    if (activeLink?.url) {
+      triedUrlsRef.current.add(activeLink.url);
+    }
     handledFailureKeyRef.current = null;
-  }, [session.selectedLinkIndex]);
+  }, [activeLink?.url]);
 
   const findNextPlayableIndex = useCallback((onlyUntried: boolean): number => {
     const { links, selectedLinkIndex } = sessionRef.current;
@@ -326,7 +457,7 @@ export function VideoPlayer({
       const idx = (selectedLinkIndex + offset) % total;
       const link = links[idx];
       if (!link || !isPlayableStreamLink(link)) continue;
-      if (onlyUntried && triedIndicesRef.current.has(idx)) continue;
+      if (onlyUntried && triedUrlsRef.current.has(link.url)) continue;
       return idx;
     }
     return -1;
@@ -344,18 +475,18 @@ export function VideoPlayer({
       }
 
       const currentSession = sessionRef.current;
-      triedIndicesRef.current.add(currentSession.selectedLinkIndex);
+      const failedLink = currentSession.links[currentSession.selectedLinkIndex];
+      if (failedLink?.url) {
+        triedUrlsRef.current.add(failedLink.url);
+      }
 
       const nextIdx = findNextPlayableIndex(true);
       if (nextIdx >= 0) {
         const playableTotal = currentSession.links.filter(
           isPlayableStreamLink,
         ).length;
-        const triedPlayableCount = Array.from(triedIndicesRef.current).filter(
-          (i) => {
-            const l = currentSession.links[i];
-            return l ? isPlayableStreamLink(l) : false;
-          },
+        const triedPlayableCount = currentSession.links.filter(
+          (l) => isPlayableStreamLink(l) && triedUrlsRef.current.has(l.url),
         ).length;
         const nextNum = Math.min(playableTotal, triedPlayableCount + 1);
 
@@ -364,14 +495,19 @@ export function VideoPlayer({
           'info',
         );
 
-        const rawVideoPos = videoRef.current?.currentTime ?? 0;
-        const absPos = isRemuxActiveRef.current
-          ? remuxOffsetRef.current + rawVideoPos
-          : rawVideoPos;
-        const pos =
-          Number.isFinite(absPos) && absPos > 0
-            ? absPos
-            : currentSession.startSecs ?? currentTimeRef.current;
+        const pos = nativeActiveRef.current
+          ? currentTimeRef.current > 0
+            ? currentTimeRef.current
+            : currentSession.startSecs ?? 0
+          : (() => {
+              const rawVideoPos = videoRef.current?.currentTime ?? 0;
+              const absPos = isRemuxActiveRef.current
+                ? remuxOffsetRef.current + rawVideoPos
+                : rawVideoPos;
+              return Number.isFinite(absPos) && absPos > 0
+                ? absPos
+                : currentSession.startSecs ?? currentTimeRef.current;
+            })();
 
         setStreamError(null);
         setLoadingStream(true);
@@ -395,14 +531,19 @@ export function VideoPlayer({
     const nextIdx = untriedIdx >= 0 ? untriedIdx : findNextPlayableIndex(false);
     if (nextIdx < 0) return;
 
-    const rawVideoPos = videoRef.current?.currentTime ?? 0;
-    const absPos = isRemuxActiveRef.current
-      ? remuxOffsetRef.current + rawVideoPos
-      : rawVideoPos;
-    const pos =
-      Number.isFinite(absPos) && absPos > 0
-        ? absPos
-        : currentSession.startSecs ?? currentTimeRef.current;
+    const pos = nativeActiveRef.current
+      ? currentTimeRef.current > 0
+        ? currentTimeRef.current
+        : currentSession.startSecs ?? 0
+      : (() => {
+          const rawVideoPos = videoRef.current?.currentTime ?? 0;
+          const absPos = isRemuxActiveRef.current
+            ? remuxOffsetRef.current + rawVideoPos
+            : rawVideoPos;
+          return Number.isFinite(absPos) && absPos > 0
+            ? absPos
+            : currentSession.startSecs ?? currentTimeRef.current;
+        })();
 
     setStreamError(null);
     setLoadingStream(true);
@@ -431,11 +572,18 @@ export function VideoPlayer({
       // Preserve last known timeline position if <video> reset to 0 during src switch/unmount
       const positionSecs =
         pos ??
-        (computedPos > 0.5 ? computedPos : Math.max(computedPos, currentTimeRef.current));
+        (nativeActiveRef.current
+          ? currentTimeRef.current
+          : computedPos > 0.5
+          ? computedPos
+          : Math.max(computedPos, currentTimeRef.current));
       const probedDur = probedMedia?.durationSecs ?? 0;
       const rawDur = video?.duration ?? 0;
-      const resolvedDur =
-        Number.isFinite(rawDur) && rawDur > 0 ? rawDur : probedDur;
+      const resolvedDur = nativeActiveRef.current
+        ? durationRef.current
+        : Number.isFinite(rawDur) && rawDur > 0
+        ? rawDur
+        : probedDur;
       const durationSecs = dur ?? resolvedDur;
       if (!Number.isFinite(positionSecs) || positionSecs <= 0) return;
 
@@ -471,6 +619,12 @@ export function VideoPlayer({
       video.volume = clamped;
       video.muted = resolvedMuted;
     }
+    if (nativeActiveRef.current) {
+      void api
+        .nativePlayerCommand('set_volume', Math.round(clamped * 100))
+        .catch(() => {});
+      void api.nativePlayerCommand('set_mute', resolvedMuted).catch(() => {});
+    }
     setVolume(clamped);
     setMuted(resolvedMuted);
     try {
@@ -486,6 +640,9 @@ export function VideoPlayer({
     const video = videoRef.current;
     if (video) {
       video.muted = nextMuted;
+    }
+    if (nativeActiveRef.current) {
+      void api.nativePlayerCommand('set_mute', nextMuted).catch(() => {});
     }
     setMuted(nextMuted);
     try {
@@ -564,19 +721,24 @@ export function VideoPlayer({
     }
   }, [playing, hudVisible, scheduleHideHud]);
 
-  // Resolve local proxy URLs for stream & subtitles
+  // Resolve local proxy URLs for stream & initial subtitles
   useEffect(() => {
     let cancelled = false;
-    const attemptKey = `${session.episodeData}::${session.selectedLinkIndex}`;
+    const currentLink = activeLink;
+    const attemptKey = `${session.episodeData}::${activeLinkKey}`;
     activeAttemptKeyRef.current = attemptKey;
 
-    if (!activeLink) {
+    nativeVideoReadyRef.current = false;
+    setNativeVideoReady(false);
+
+    if (!currentLink) {
       setStreamSrc(null);
       setStreamError('No stream link selected.');
       setLoadingStream(false);
       return;
     }
 
+    baseStreamSrcRef.current = null;
     setStreamSrc(null);
     setLoadingStream(true);
     setStreamError(null);
@@ -584,8 +746,20 @@ export function VideoPlayer({
     setSelectedHlsLevel(-1);
     setHlsAudioTracks([]);
     setSelectedHlsAudio(-1);
+    setNativeAudioTracks([]);
+    setNativeSubtitleTracks([]);
+    setNativeVideoTracks([]);
+    setNativeSelectedAid(null);
+    setNativeSelectedSid(null);
+    setNativeSelectedVid(null);
+    setNativeVideoAuto(true);
+    setNativeBufferingPct(100);
+    nativeEofHandledRef.current = false;
+    nativeSubPrefAppliedRef.current = false;
+    lastNativePausedRef.current = null;
     setProbedMedia(null);
     setDuration(0);
+    durationRef.current = 0;
     setScrubTime(null);
     setStreamStats(null);
     setIsRemuxActive(false);
@@ -600,18 +774,24 @@ export function VideoPlayer({
     autoRemuxTriggeredRef.current = false;
     silentCheckDoneRef.current = false;
     initialSeekAppliedRef.current = false;
-    currentTimeRef.current = session.startSecs ?? 0;
-    setCurrentTime(session.startSecs ?? 0);
+    const resumeStart = sessionRef.current.startSecs ?? 0;
+    currentTimeRef.current = resumeStart;
+    setCurrentTime(resumeStart);
+
+    const initialSubtitles = sessionRef.current.subtitles ?? [];
+    resolvedSourceSubUrlsRef.current = new Set(
+      initialSubtitles.map((s) => s.url).filter(Boolean),
+    );
 
     Promise.all([
       api.createStreamSession(
-        activeLink.url,
-        activeLink.referer,
-        activeLink.headers,
-        activeLink.linkType,
+        currentLink.url,
+        currentLink.referer,
+        currentLink.headers,
+        currentLink.linkType,
       ),
       Promise.all(
-        session.subtitles.map(async (sub) => {
+        initialSubtitles.map(async (sub) => {
           try {
             const src = await api.createSubtitleUrl(sub.url, sub.headers);
             return { lang: sub.lang, src };
@@ -623,6 +803,7 @@ export function VideoPlayer({
     ])
       .then(([resolvedStream, resolvedSubs]) => {
         if (cancelled) return;
+        baseStreamSrcRef.current = resolvedStream;
         if (resolvedStream.endsWith('/direct')) {
           const base = resolvedStream.slice(0, -'/direct'.length);
           directSessionBaseRef.current = base;
@@ -630,11 +811,12 @@ export function VideoPlayer({
         } else if (resolvedStream.endsWith('/index.m3u8')) {
           sessionBaseRef.current = resolvedStream.slice(0, -'/index.m3u8'.length);
         }
-        setStreamSrc(resolvedStream);
         const validSubs = resolvedSubs.filter(
           (s): s is { lang: string; src: string } => s !== null,
         );
+        subtitleUrlsRef.current = validSubs;
         setSubtitleUrls(validSubs);
+        let initialSubIdx = -1;
         if (settings.autoLoadSubtitles && validSubs.length > 0) {
           const prefLang = (
             settings.preferredSubtitleLanguage ||
@@ -644,10 +826,11 @@ export function VideoPlayer({
           const prefIdx = validSubs.findIndex((s) =>
             s.lang.toLowerCase().includes(prefLang),
           );
-          setSelectedSubIndex(prefIdx >= 0 ? prefIdx : 0);
-        } else {
-          setSelectedSubIndex(-1);
+          initialSubIdx = prefIdx >= 0 ? prefIdx : 0;
         }
+        selectedSubIndexRef.current = initialSubIdx;
+        setSelectedSubIndex(initialSubIdx);
+        setStreamSrc(resolvedStream);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -657,21 +840,82 @@ export function VideoPlayer({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    activeLink,
+    activeLinkKey,
     handleSourceFailure,
     session.episodeData,
-    session.selectedLinkIndex,
-    session.subtitles,
     settings.autoLoadSubtitles,
     settings.preferredLanguage,
     settings.preferredSubtitleLanguage,
   ]);
 
-  // Attach hls.js or native <video> source
+  // Incrementally resolve subtitles discovered in the background without restarting playback
+  useEffect(() => {
+    const newSubs = session.subtitles.filter(
+      (s) => s.url && !resolvedSourceSubUrlsRef.current.has(s.url),
+    );
+    if (newSubs.length === 0) return;
+
+    for (const s of newSubs) {
+      resolvedSourceSubUrlsRef.current.add(s.url);
+    }
+
+    let cancelled = false;
+    Promise.all(
+      newSubs.map(async (sub) => {
+        try {
+          const src = await api.createSubtitleUrl(sub.url, sub.headers);
+          return { lang: sub.lang, src };
+        } catch {
+          return null;
+        }
+      }),
+    )
+      .then((resolved) => {
+        if (cancelled) return;
+        const valid = resolved.filter(
+          (s): s is { lang: string; src: string } => s !== null,
+        );
+        if (valid.length === 0) return;
+
+        const merged = [...subtitleUrlsRef.current, ...valid];
+        subtitleUrlsRef.current = merged;
+        setSubtitleUrls(merged);
+
+        if (nativeActiveRef.current) {
+          for (const sub of valid) {
+            void api
+              .nativePlayerCommand('add_subtitle', {
+                url: sub.src,
+                lang: sub.lang,
+                title: sub.lang,
+                select: false,
+              })
+              .catch(() => {});
+          }
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session.subtitles, session.episodeData, activeLinkKey]);
+
+  // Keep WebView2 backing transparent ONLY when native video is actively rendering frames
+  useEffect(() => {
+    if (nativeActive && nativeVideoReady) {
+      document.documentElement.classList.add('cs-native-video-active');
+    } else {
+      document.documentElement.classList.remove('cs-native-video-active');
+    }
+  }, [nativeActive, nativeVideoReady]);
+
+  // Attach Native 4K Engine (libmpv) or Web Player (hls.js / HTML5 <video>)
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !streamSrc || !activeLink) return;
+    if (!video || !streamSrc || !activeLink || nativeAvailable === null) return;
 
     const attemptKey = activeAttemptKeyRef.current;
 
@@ -683,6 +927,112 @@ export function VideoPlayer({
     bufferedEndRef.current = 0;
     setBufferedEnd(0);
     lastTimeUpdateRef.current = 0;
+
+    const useNative = nativeAvailable === true && engineMode === 'native';
+
+    if (useNative) {
+      let cancelled = false;
+
+      // Ensure HTML5 <video> is completely idle so it never competes for bandwidth/audio
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+
+      nativeActiveRef.current = true;
+      nativeVideoReadyRef.current = false;
+      setNativeActive(true);
+      setNativeVideoReady(false);
+      setSilentAudioWarning(false);
+      setLoadingStream(true);
+      nativeEofHandledRef.current = false;
+      nativeSubPrefAppliedRef.current = false;
+      lastNativePausedRef.current = null;
+
+      const nativeUrl =
+        streamSrc.includes('/remux') && baseStreamSrcRef.current
+          ? baseStreamSrcRef.current
+          : streamSrc;
+      const startPos =
+        currentTimeRef.current > 0.5
+          ? currentTimeRef.current
+          : session.startSecs ?? 0;
+
+      const externalSubs: NativeExternalSubtitle[] = subtitleUrlsRef.current.map(
+        (sub, idx) => ({
+          url: sub.src,
+          lang: sub.lang,
+          title: sub.lang,
+          selected:
+            autoLoadSubtitlesRef.current && idx === selectedSubIndexRef.current,
+        }),
+      );
+
+      void enqueueNativeOp(async () => {
+        if (cancelled) return;
+        try {
+          await api.nativePlayerOpen({
+            url: nativeUrl,
+            startSecs: startPos > 0.5 ? startPos : 0,
+            volume: Math.round(volumeRef.current * 100),
+            muted: mutedRef.current,
+            playbackRate: playbackRateRef.current,
+            resizeMode: resizeModeRef.current,
+            subtitles: externalSubs,
+            subtitleStyle: {
+              fontSize: settings.subtitleFontSize,
+              fontFamily: settings.subtitleFontFamily,
+              color: settings.subtitleColor,
+              bgColor: settings.subtitleBgColor,
+              bgOpacity: settings.subtitleBgOpacity,
+              edgeStyle: settings.subtitleEdgeStyle,
+              bottomOffset: settings.subtitleBottomOffset,
+              delayMs: subtitleDelayMsRef.current,
+            },
+            streamPerformanceMode: settings.streamPerformanceMode,
+            allowInsecureSsl: settings.allowInsecureSsl,
+            title: session.episodeName
+              ? `${session.title} - ${session.episodeName}`
+              : session.title,
+            referer: nativeUrl.startsWith('http://127.0.0.1:')
+              ? null
+              : activeLink.referer ?? null,
+            headers: nativeUrl.startsWith('http://127.0.0.1:')
+              ? null
+              : activeLink.headers ?? null,
+          });
+        } catch (err) {
+          if (cancelled) return;
+          nativeActiveRef.current = false;
+          nativeVideoReadyRef.current = false;
+          setNativeActive(false);
+          setNativeVideoReady(false);
+          document.documentElement.classList.remove('cs-native-video-active');
+          void api.nativePlayerClose().catch(() => {});
+          notify(
+            `Native 4K Engine unavailable (${extractErrorMessage(err)}) — switched to Web Player`,
+            'info',
+          );
+          setEngineMode('web');
+        }
+      });
+
+      return () => {
+        cancelled = true;
+        nativeActiveRef.current = false;
+        nativeVideoReadyRef.current = false;
+        setNativeActive(false);
+        setNativeVideoReady(false);
+        document.documentElement.classList.remove('cs-native-video-active');
+        void enqueueNativeOp(() => api.nativePlayerClose().catch(() => {}));
+      };
+    }
+
+    nativeActiveRef.current = false;
+    nativeVideoReadyRef.current = false;
+    setNativeActive(false);
+    setNativeVideoReady(false);
+    document.documentElement.classList.remove('cs-native-video-active');
+
     video.volume = volumeRef.current;
     video.muted = mutedRef.current;
 
@@ -867,7 +1217,7 @@ export function VideoPlayer({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streamSrc]);
+  }, [streamSrc, nativeAvailable, engineMode]);
 
   // Keep native textTracks parsed in 'hidden' mode so our custom styled subtitle overlay
   // renders with exact fontFamily, bgColor, edgeStyle, bottomOffset, and delayMs.
@@ -936,13 +1286,181 @@ export function VideoPlayer({
     return () => window.clearInterval(id);
   }, [playing, persistProgress]);
 
-  // Save on unmount
+  // Save on actual unmount and ensure native libmpv is closed cleanly
+  const persistProgressRef = useRef(persistProgress);
+  persistProgressRef.current = persistProgress;
+  const handleSourceFailureRef = useRef(handleSourceFailure);
+  handleSourceFailureRef.current = handleSourceFailure;
+  const handleNextEpisodeRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const hasNextEpisodeRef = useRef(false);
+
   useEffect(() => {
     return () => {
-      void persistProgress();
+      document.documentElement.classList.remove('cs-native-video-active');
+      void persistProgressRef.current();
+      void enqueueNativeOp(() => api.nativePlayerClose().catch(() => {}));
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     };
-  }, [persistProgress]);
+  }, [enqueueNativeOp]);
+
+  // Subscribe to ~150ms native libmpv state events
+  useEffect(() => {
+    if (!api.isTauriEnv()) return;
+    let unlisten: (() => void) | null = null;
+    let mounted = true;
+
+    listen<NativePlayerState>('native-player-state', (event) => {
+      if (!mounted || !nativeActiveRef.current) return;
+      const st = event.payload;
+      if (!st) return;
+
+      if (st.error) {
+        handleSourceFailureRef.current(activeAttemptKeyRef.current, st.error);
+        return;
+      }
+
+      if (
+        !nativeVideoReadyRef.current &&
+        st.active &&
+        (st.videoReady === true || st.timePos > 0.05)
+      ) {
+        nativeVideoReadyRef.current = true;
+        setNativeVideoReady(true);
+      }
+
+      if (st.duration > 0 || st.timePos >= 1) {
+        initialSeekAppliedRef.current = true;
+      }
+
+      const isPlaying = st.active && !st.paused && !st.eofReached;
+      if (playingRef.current !== isPlaying) {
+        playingRef.current = isPlaying;
+        setPlaying(isPlaying);
+      }
+
+      // Broadcast Watch Together play/pause transitions
+      if (lastNativePausedRef.current !== null && lastNativePausedRef.current !== st.paused) {
+        const curWt = wtRef.current;
+        if (
+          curWt.connected &&
+          (curWt.isHost || curWt.allowGuestControl) &&
+          performance.now() > suppressBroadcastUntilRef.current
+        ) {
+          curWt.broadcastSync({
+            action: st.paused ? 'pause' : 'play',
+            playing: !st.paused,
+            positionSecs: st.timePos,
+            playbackRate: st.speed || playbackRateRef.current,
+          });
+        }
+        if (st.paused) {
+          void persistProgressRef.current(st.timePos, st.duration);
+        }
+      }
+      lastNativePausedRef.current = st.paused;
+
+      const stillInitialLoading =
+        st.active && st.duration <= 0 && st.timePos <= 0 && !st.eofReached && !st.error;
+      const isBuffering = st.pausedForCache || stillInitialLoading;
+      setLoadingStream(isBuffering);
+      setNativeBufferingPct(Math.round(st.bufferingPercent ?? 0));
+
+      const pendingResume =
+        !initialSeekAppliedRef.current &&
+        (sessionRef.current.startSecs ?? 0) > 1 &&
+        st.timePos < 1;
+      if (!pendingResume) {
+        currentTimeRef.current = st.timePos;
+      }
+
+      if (
+        Number.isFinite(st.duration) &&
+        st.duration > 0 &&
+        Math.abs(st.duration - durationRef.current) >= 0.25
+      ) {
+        durationRef.current = st.duration;
+        setDuration(st.duration);
+      }
+
+      if (
+        Number.isFinite(st.bufferedEnd) &&
+        (Math.abs(st.bufferedEnd - bufferedEndRef.current) >= 0.5 ||
+          (st.duration > 0 && st.bufferedEnd >= st.duration))
+      ) {
+        bufferedEndRef.current = st.bufferedEnd;
+        setBufferedEnd(st.bufferedEnd);
+      }
+
+      if (
+        !pendingResume &&
+        (hudVisibleRef.current ||
+          !isPlaying ||
+          activeDrawerRef.current !== null ||
+          st.eofReached)
+      ) {
+        const now = performance.now();
+        const isAtEnd = st.duration > 0 && st.timePos >= st.duration - 0.1;
+        if (now - lastTimeUpdateRef.current >= TIME_UPDATE_THROTTLE_MS || isAtEnd) {
+          lastTimeUpdateRef.current = now;
+          setCurrentTime(st.timePos);
+        }
+      }
+
+      setNativeAudioTracks((prev) =>
+        tracksEqual(prev, st.audioTracks) ? prev : st.audioTracks,
+      );
+      setNativeSubtitleTracks((prev) =>
+        tracksEqual(prev, st.subtitleTracks) ? prev : st.subtitleTracks,
+      );
+      setNativeVideoTracks((prev) =>
+        tracksEqual(prev, st.videoTracks) ? prev : st.videoTracks,
+      );
+      setNativeSelectedAid(st.selectedAid ?? null);
+      setNativeSelectedSid(st.selectedSid ?? null);
+      setNativeSelectedVid(st.selectedVid ?? null);
+
+      if (!nativeSubPrefAppliedRef.current && st.subtitleTracks.length > 0) {
+        nativeSubPrefAppliedRef.current = true;
+        if (!autoLoadSubtitlesRef.current && st.selectedSid != null) {
+          void api.nativePlayerCommand('set_subtitle_track', 'no').catch(() => {});
+        }
+      }
+
+      if (st.eofReached && !nativeEofHandledRef.current) {
+        nativeEofHandledRef.current = true;
+        if (st.duration > 0) {
+          currentTimeRef.current = st.duration;
+          setCurrentTime(st.duration);
+        }
+        void persistProgressRef.current(
+          st.duration > 0 ? st.duration : st.timePos,
+          st.duration,
+        );
+        if (
+          autoPlayNextRef.current &&
+          hasNextEpisodeRef.current &&
+          !nextEpBusyRef.current
+        ) {
+          void handleNextEpisodeRef.current();
+        }
+      } else if (!st.eofReached && nativeEofHandledRef.current) {
+        nativeEofHandledRef.current = false;
+      }
+    })
+      .then((fn) => {
+        if (!mounted) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      mounted = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   // Poll live proxy Turbo/HLS throughput stats while HUD is open or buffering
   useEffect(() => {
@@ -953,7 +1471,12 @@ export function VideoPlayer({
       fetch(`${base}/stats`)
         .then((r) => (r.ok ? r.json() : null))
         .then((snap: StreamStatsSnapshot | null) => {
-          if (!cancelled && snap) setStreamStats(snap);
+          if (!cancelled && snap) {
+            setStreamStats(snap);
+            if (snap.throughputBps > 0) {
+              recordMeasuredBandwidthBps(snap.throughputBps);
+            }
+          }
         })
         .catch(() => {});
     };
@@ -965,16 +1488,40 @@ export function VideoPlayer({
     };
   }, [streamSrc, hudVisible, loadingStream, playing]);
 
-  // Fullscreen listener
+  // Sync native window fullscreen state on mount
   useEffect(() => {
-    const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+    let mounted = true;
+    api
+      .isWindowFullscreen()
+      .then((fs) => {
+        if (mounted) {
+          isFullscreenRef.current = fs;
+          setIsFullscreen(fs);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
     };
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
   const togglePlay = useCallback(() => {
+    if (nativeActiveRef.current) {
+      if (nativeEofHandledRef.current) {
+        nativeEofHandledRef.current = false;
+        currentTimeRef.current = 0;
+        setCurrentTime(0);
+        void api.nativePlayerCommand('seek', 0).catch(() => {});
+        void api.nativePlayerCommand('play').catch(() => {});
+      } else {
+        const nextPlaying = !playingRef.current;
+        playingRef.current = nextPlaying;
+        setPlaying(nextPlaying);
+        void api.nativePlayerCommand('toggle_pause').catch(() => {});
+      }
+      revealHud();
+      return;
+    }
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
@@ -1033,9 +1580,30 @@ export function VideoPlayer({
 
   const commitSeekTarget = useCallback(
     (next: number) => {
+      initialSeekAppliedRef.current = true;
+      if (nativeActiveRef.current) {
+        lastTimeUpdateRef.current = performance.now();
+        currentTimeRef.current = next;
+        setCurrentTime(next);
+        void api.nativePlayerCommand('seek', next).catch(() => {});
+        if (
+          wt.connected &&
+          (wt.isHost || wt.allowGuestControl) &&
+          performance.now() > suppressBroadcastUntilRef.current
+        ) {
+          wt.broadcastSync({
+            action: 'seek',
+            playing: playingRef.current,
+            positionSecs: next,
+            playbackRate: playbackRateRef.current,
+          });
+        }
+        revealHud();
+        return;
+      }
+
       const video = videoRef.current;
       if (!video) return;
-      initialSeekAppliedRef.current = true;
       if (isRemuxActiveRef.current && directSessionBaseRef.current) {
         switchRemuxStream(selectedDirectAudioIdx, next);
       } else {
@@ -1075,6 +1643,31 @@ export function VideoPlayer({
 
   const seekBy = useCallback(
     (deltaSecs: number) => {
+      if (nativeActiveRef.current) {
+        const curTimelinePos = currentTimeRef.current;
+        const maxDur = durationRef.current;
+        const maxTime = maxDur > 0 ? maxDur : curTimelinePos + Math.max(0, deltaSecs);
+        const next = Math.min(maxTime, Math.max(0, curTimelinePos + deltaSecs));
+        lastTimeUpdateRef.current = performance.now();
+        currentTimeRef.current = next;
+        setCurrentTime(next);
+        void api.nativePlayerCommand('seek', next).catch(() => {});
+        if (
+          wt.connected &&
+          (wt.isHost || wt.allowGuestControl) &&
+          performance.now() > suppressBroadcastUntilRef.current
+        ) {
+          wt.broadcastSync({
+            action: 'seek',
+            playing: playingRef.current,
+            positionSecs: next,
+            playbackRate: playbackRateRef.current || 1,
+          });
+        }
+        revealHud();
+        return;
+      }
+
       const video = videoRef.current;
       if (!video) return;
       const curTimelinePos = isRemuxActiveRef.current
@@ -1146,14 +1739,35 @@ export function VideoPlayer({
   // Apply incoming Watch Together sync events
   useEffect(() => {
     const evt = wt.remoteSyncEvent;
-    const video = videoRef.current;
-    if (!evt || !video) return;
+    if (!evt) return;
 
     suppressBroadcastUntilRef.current = performance.now() + 900;
     const elapsed = evt.playing
       ? Math.max(0, (Date.now() - evt.sentAtMs) / 1000)
       : 0;
     const targetTime = Math.max(0, evt.positionSecs + elapsed);
+
+    if (nativeActiveRef.current) {
+      if (evt.action === 'seek' || Math.abs(currentTimeRef.current - targetTime) > 1.5) {
+        currentTimeRef.current = targetTime;
+        setCurrentTime(targetTime);
+        void api.nativePlayerCommand('seek', targetTime).catch(() => {});
+      }
+      if (Math.abs(playbackRateRef.current - evt.playbackRate) > 0.01) {
+        playbackRateRef.current = evt.playbackRate;
+        setPlaybackRate(evt.playbackRate);
+        void api.nativePlayerCommand('set_speed', evt.playbackRate).catch(() => {});
+      }
+      if (evt.playing !== playingRef.current) {
+        void api
+          .nativePlayerCommand(evt.playing ? 'play' : 'pause')
+          .catch(() => {});
+      }
+      return;
+    }
+
+    const video = videoRef.current;
+    if (!video) return;
 
     if (evt.action === 'seek' || Math.abs(video.currentTime - targetTime) > 1.5) {
       video.currentTime = targetTime;
@@ -1178,6 +1792,16 @@ export function VideoPlayer({
   useEffect(() => {
     if (!wt.connected || (!wt.isHost && !wt.allowGuestControl) || !playing) return;
     const id = window.setInterval(() => {
+      if (nativeActiveRef.current) {
+        if (!playingRef.current) return;
+        wt.broadcastSync({
+          action: 'heartbeat',
+          playing: true,
+          positionSecs: currentTimeRef.current,
+          playbackRate: playbackRateRef.current || 1,
+        });
+        return;
+      }
       const video = videoRef.current;
       if (!video || video.paused) return;
       wt.broadcastSync({
@@ -1199,30 +1823,49 @@ export function VideoPlayer({
     revealHud();
   }, [applyMuted, applyVolume, revealHud]);
 
-  const toggleFullscreen = useCallback(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    if (!document.fullscreenElement) {
-      el.requestFullscreen().catch(() => {});
-    } else {
-      document.exitFullscreen().catch(() => {});
+  const setNativeFullscreen = useCallback(async (next: boolean) => {
+    isFullscreenRef.current = next;
+    setIsFullscreen(next);
+    try {
+      await api.setWindowFullscreen(next);
+      const actual = await api.isWindowFullscreen();
+      isFullscreenRef.current = actual;
+      setIsFullscreen(actual);
+    } catch {
+      // ignore window fullscreen errors
     }
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    void setNativeFullscreen(!isFullscreenRef.current);
     revealHud();
-  }, [revealHud]);
+  }, [revealHud, setNativeFullscreen]);
 
   const handleClose = useCallback(async () => {
     await persistProgress();
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
+    if (nativeActiveRef.current) {
+      nativeActiveRef.current = false;
+      nativeVideoReadyRef.current = false;
+      setNativeActive(false);
+      setNativeVideoReady(false);
+      document.documentElement.classList.remove('cs-native-video-active');
+      await enqueueNativeOp(() => api.nativePlayerClose().catch(() => {}));
+    }
+    const currentlyFs =
+      isFullscreenRef.current ||
+      (await api.isWindowFullscreen().catch(() => false));
+    if (currentlyFs) {
+      isFullscreenRef.current = false;
+      setIsFullscreen(false);
+      await api.setWindowFullscreen(false).catch(() => {});
     }
     onClose();
-  }, [onClose, persistProgress]);
+  }, [enqueueNativeOp, onClose, persistProgress]);
 
   // Keyboard shortcuts respecting settings.seekStepSecs
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const video = videoRef.current;
-      if (!video) return;
+      if (!nativeActiveRef.current && !videoRef.current) return;
       switch (e.key) {
         case ' ':
           e.preventDefault();
@@ -1263,10 +1906,10 @@ export function VideoPlayer({
           e.preventDefault();
           if (activeDrawer) {
             setActiveDrawer(null);
-          } else if (document.fullscreenElement) {
-            document.exitFullscreen().catch(() => {});
+          } else if (isFullscreenRef.current) {
+            void setNativeFullscreen(false);
           } else {
-            handleClose();
+            void handleClose();
           }
           break;
       }
@@ -1280,6 +1923,7 @@ export function VideoPlayer({
     revealHud,
     seekBy,
     seekStep,
+    setNativeFullscreen,
     toggleFullscreen,
     toggleMute,
     togglePlay,
@@ -1300,6 +1944,7 @@ export function VideoPlayer({
     session.episodes != null &&
     session.currentEpisodeIndex != null &&
     session.currentEpisodeIndex < session.episodes.length - 1;
+  hasNextEpisodeRef.current = hasNextEpisode;
 
   const handleNextEpisode = useCallback(async () => {
     if (!session.episodes || session.currentEpisodeIndex == null) return;
@@ -1307,7 +1952,7 @@ export function VideoPlayer({
     const nextEp = session.episodes[nextIdx];
     if (!nextEp) return;
     setNextEpBusy(true);
-    persistProgress();
+    await persistProgress();
     try {
       const res = await api.getStreamLinks(session.apiName, nextEp.data);
       const sortedLinks = [...res.links].sort(
@@ -1317,9 +1962,10 @@ export function VideoPlayer({
         notify('No stream links found for next episode', 'error');
         return;
       }
-      const bestIdx = pickBestStreamIndex(
+      const bestIdx = pickBestStreamIndexForSpeed(
         sortedLinks,
         settings.preferredQuality,
+        settings.streamPerformanceMode,
       );
       onSessionChange({
         ...session,
@@ -1333,13 +1979,23 @@ export function VideoPlayer({
         selectedLinkIndex: bestIdx >= 0 ? bestIdx : 0,
         startSecs: 0,
         currentEpisodeIndex: nextIdx,
+        extractionStreamId: null,
+        extractingMore: false,
       });
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     } finally {
       setNextEpBusy(false);
     }
-  }, [notify, onSessionChange, persistProgress, session, settings.preferredQuality]);
+  }, [
+    notify,
+    onSessionChange,
+    persistProgress,
+    session,
+    settings.preferredQuality,
+    settings.streamPerformanceMode,
+  ]);
+  handleNextEpisodeRef.current = handleNextEpisode;
 
   const handleOpenExternal = async () => {
     if (!activeLink) return;
@@ -1355,6 +2011,9 @@ export function VideoPlayer({
         selectedSubIndex >= 0 && subtitleUrls[selectedSubIndex]
           ? subtitleUrls[selectedSubIndex].src
           : null;
+      const startSecs = nativeActiveRef.current
+        ? currentTimeRef.current
+        : videoRef.current?.currentTime ?? currentTime;
       await api.launchExternalPlayer({
         playerId,
         url: activeLink.url,
@@ -1364,9 +2023,13 @@ export function VideoPlayer({
         title: session.episodeName
           ? `${session.title} - ${session.episodeName}`
           : session.title,
-        startSecs: videoRef.current?.currentTime ?? currentTime,
+        startSecs,
       });
-      videoRef.current?.pause();
+      if (nativeActiveRef.current) {
+        void api.nativePlayerCommand('pause').catch(() => {});
+      } else {
+        videoRef.current?.pause();
+      }
       notify(`Opened in ${playerId.toUpperCase()}`, 'success');
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
@@ -1376,9 +2039,47 @@ export function VideoPlayer({
   const cycleResizeMode = () => {
     const idx = RESIZE_MODES.indexOf(resizeMode);
     const next = RESIZE_MODES[(idx + 1) % RESIZE_MODES.length];
+    resizeModeRef.current = next;
     setResizeMode(next);
+    if (nativeActiveRef.current) {
+      void api.nativePlayerCommand('set_resize_mode', next).catch(() => {});
+    }
     revealHud();
   };
+
+  const handleToggleEngine = useCallback(() => {
+    if (!nativeAvailable) return;
+    setStreamError(null);
+    setLoadingStream(true);
+    setActiveDrawer(null);
+
+    if (engineMode === 'native') {
+      const pos = currentTimeRef.current;
+      currentTimeRef.current = pos;
+      setCurrentTime(pos);
+      initialSeekAppliedRef.current = false;
+      setEngineMode('web');
+    } else {
+      const rawPos = videoRef.current?.currentTime ?? 0;
+      const pos = isRemuxActiveRef.current
+        ? remuxOffsetRef.current + rawPos
+        : rawPos > 0.5
+        ? rawPos
+        : currentTimeRef.current;
+      currentTimeRef.current = pos;
+      setCurrentTime(pos);
+      initialSeekAppliedRef.current = false;
+      if (isRemuxActiveRef.current && baseStreamSrcRef.current) {
+        setIsRemuxActive(false);
+        isRemuxActiveRef.current = false;
+        setRemuxOffsetSecs(0);
+        remuxOffsetRef.current = 0;
+        setStreamSrc(baseStreamSrcRef.current);
+      }
+      setEngineMode('native');
+    }
+    revealHud();
+  }, [engineMode, nativeAvailable, revealHud]);
 
   const subtitleFontCss = useMemo(() => {
     if (settings.subtitleFontFamily === 'serif') {
@@ -1423,15 +2124,21 @@ export function VideoPlayer({
       : 'object-contain';
 
   const showHud = hudVisible || !playing || activeDrawer !== null;
+  const activeNativeVideoTrack = nativeActive
+    ? nativeVideoTracks.find((t) => t.id === nativeSelectedVid)
+    : undefined;
+  const hasActiveSubtitle = nativeActive
+    ? nativeSelectedSid != null
+    : selectedSubIndex >= 0;
 
   return (
     <div
       ref={containerRef}
       onMouseEnter={revealHud}
       onMouseMove={handlePointerMove}
-      className={`fixed inset-0 z-[60] flex flex-col bg-black select-none ${
-        showHud ? '' : 'cursor-none'
-      }`}
+      className={`cs-native-player-overlay fixed inset-0 z-[60] flex flex-col select-none ${
+        nativeActive && nativeVideoReady ? 'bg-transparent' : 'bg-black'
+      } ${showHud ? '' : 'cursor-none'}`}
     >
       {/* Video Surface */}
       <div
@@ -1568,7 +2275,7 @@ export function VideoPlayer({
           onWaiting={() => setLoadingStream(true)}
           onPlaying={() => setLoadingStream(false)}
           onError={(e) => {
-            if (!streamSrcRef.current) return;
+            if (nativeActiveRef.current || !streamSrcRef.current) return;
             const mediaErr = e.currentTarget.error;
             const msg = mediaErr?.message
               ? `Video playback error: ${mediaErr.message}`
@@ -1577,7 +2284,11 @@ export function VideoPlayer({
               : 'Video playback failed for this source.';
             handleSourceFailure(activeAttemptKeyRef.current, msg);
           }}
-          className={`cs-theater-video h-full w-full ${objectFitClass}`}
+          className={
+            nativeActive
+              ? 'hidden'
+              : `cs-theater-video h-full w-full ${objectFitClass}`
+          }
         >
           {subtitleUrls.map((sub, idx) => (
             <track
@@ -1590,8 +2301,8 @@ export function VideoPlayer({
           ))}
         </video>
 
-        {/* Styled Subtitle Overlay */}
-        {activeCueLines.length > 0 && (
+        {/* Styled Subtitle Overlay (Web Player mode; libmpv renders native subtitles directly) */}
+        {!nativeActive && activeCueLines.length > 0 && (
           <div
             className="pointer-events-none absolute inset-x-8 flex flex-col items-center gap-1 text-center"
             style={{
@@ -1630,7 +2341,7 @@ export function VideoPlayer({
           </div>
         )}
 
-        {silentAudioWarning && !silentWarningDismissed && (
+        {!nativeActive && silentAudioWarning && !silentWarningDismissed && (
           <div
             onClick={(e) => e.stopPropagation()}
             className="absolute top-16 left-1/2 z-30 flex -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl border border-amber-500/40 bg-[#12151C]/95 px-4 py-2.5 text-xs shadow-2xl"
@@ -1666,8 +2377,13 @@ export function VideoPlayer({
         )}
 
         {loadingStream && !streamError && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30">
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/30">
             <Loader2 className="h-10 w-10 animate-spin text-[var(--accent-brand)]" />
+            {nativeActive && nativeBufferingPct > 0 && nativeBufferingPct < 100 && (
+              <span className="rounded-full bg-black/70 px-2.5 py-0.5 font-mono text-[11px] font-medium text-slate-200">
+                Buffering {nativeBufferingPct}%
+              </span>
+            )}
           </div>
         )}
 
@@ -1789,6 +2505,25 @@ export function VideoPlayer({
               <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
               <Users className="h-3.5 w-3.5" />
               Party · {wt.participants.length}
+            </button>
+          )}
+          {nativeAvailable && (
+            <button
+              type="button"
+              onClick={handleToggleEngine}
+              title={
+                nativeActive
+                  ? 'Playing via Native 4K Engine (libmpv) — click to switch to Web Player'
+                  : 'Playing via Web Player — click to switch to Native 4K Engine (libmpv)'
+              }
+              className={`inline-flex transform-gpu items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                nativeActive
+                  ? 'border-[#F5B82E]/35 bg-black/75 text-[#F5B82E] hover:bg-[#F5B82E]/15'
+                  : 'border-white/15 bg-black/75 text-slate-300 hover:bg-white/15 hover:text-white'
+              }`}
+            >
+              <Cpu className="h-3.5 w-3.5" />
+              <span>{nativeActive ? 'Native 4K' : 'Web Player'}</span>
             </button>
           )}
           <button
@@ -2000,7 +2735,7 @@ export function VideoPlayer({
               }
               title="Audio tracks & Dub languages"
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
-                activeDrawer === 'audio' || isRemuxActive
+                activeDrawer === 'audio' || (!nativeActive && isRemuxActive)
                   ? 'border border-[#F5B82E]/40 bg-[#F5B82E]/20 text-[#F5B82E]'
                   : 'bg-white/10 text-slate-100 hover:bg-white/20'
               }`}
@@ -2015,7 +2750,7 @@ export function VideoPlayer({
                 setActiveDrawer((d) => (d === 'subtitles' ? null : 'subtitles'))
               }
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
-                selectedSubIndex >= 0
+                hasActiveSubtitle
                   ? 'border border-[#F5B82E]/40 bg-[#F5B82E]/20 text-[#F5B82E]'
                   : 'bg-white/10 text-slate-100 hover:bg-white/20'
               }`}
@@ -2032,7 +2767,11 @@ export function VideoPlayer({
               className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-white/20"
             >
               <Layers className="h-3.5 w-3.5" />
-              {qualityLabel(activeLink?.quality)}
+              {activeNativeVideoTrack?.height && activeNativeVideoTrack.height > 0
+                ? activeNativeVideoTrack.height >= 2160
+                  ? '4K'
+                  : `${activeNativeVideoTrack.height}p`
+                : qualityLabel(activeLink?.quality)}
               {session.links.length > 1 ? ` (${session.links.length})` : ''}
             </button>
 
@@ -2058,7 +2797,11 @@ export function VideoPlayer({
                     onClick={() => {
                       playbackRateRef.current = spd;
                       setPlaybackRate(spd);
-                      if (videoRef.current) videoRef.current.playbackRate = spd;
+                      if (nativeActiveRef.current) {
+                        void api.nativePlayerCommand('set_speed', spd).catch(() => {});
+                      } else if (videoRef.current) {
+                        videoRef.current.playbackRate = spd;
+                      }
                       if (
                         wt.connected &&
                         (wt.isHost || wt.allowGuestControl) &&
@@ -2066,7 +2809,9 @@ export function VideoPlayer({
                       ) {
                         wt.broadcastSync({
                           action: 'rate',
-                          playing: !(videoRef.current?.paused ?? true),
+                          playing: nativeActiveRef.current
+                            ? playingRef.current
+                            : !(videoRef.current?.paused ?? true),
                           positionSecs: currentTimeRef.current,
                           playbackRate: spd,
                         });
@@ -2087,20 +2832,36 @@ export function VideoPlayer({
             )}
 
             {activeDrawer === 'subtitles' && (
-              <div className="absolute right-0 bottom-12 max-h-72 w-64 transform-gpu space-y-1 overflow-y-auto rounded-2xl border border-white/10 bg-[#12151C]/95 p-2 shadow-2xl">
+              <div className="absolute right-0 bottom-12 max-h-72 w-72 transform-gpu space-y-1 overflow-y-auto rounded-2xl border border-white/10 bg-[#12151C]/95 p-2 shadow-2xl">
                 <div className="mb-1.5 flex items-center justify-between rounded-xl bg-white/[0.05] px-2.5 py-1.5 text-[11px]">
                   <span className="text-slate-300">Delay: {subtitleDelayMs}ms</span>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => setSubtitleDelayMs((d) => d - 250)}
+                      onClick={() => {
+                        const nextDelay = subtitleDelayMs - 250;
+                        setSubtitleDelayMs(nextDelay);
+                        if (nativeActiveRef.current) {
+                          void api
+                            .nativePlayerCommand('set_sub_delay', nextDelay / 1000)
+                            .catch(() => {});
+                        }
+                      }}
                       className="rounded bg-white/10 px-1.5 py-0.5 text-white hover:bg-white/20"
                     >
                       -250
                     </button>
                     <button
                       type="button"
-                      onClick={() => setSubtitleDelayMs((d) => d + 250)}
+                      onClick={() => {
+                        const nextDelay = subtitleDelayMs + 250;
+                        setSubtitleDelayMs(nextDelay);
+                        if (nativeActiveRef.current) {
+                          void api
+                            .nativePlayerCommand('set_sub_delay', nextDelay / 1000)
+                            .catch(() => {});
+                        }
+                      }}
                       className="rounded bg-white/10 px-1.5 py-0.5 text-white hover:bg-white/20"
                     >
                       +250
@@ -2108,44 +2869,135 @@ export function VideoPlayer({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedSubIndex(-1);
-                    setActiveDrawer(null);
-                  }}
-                  className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs ${
-                    selectedSubIndex === -1
-                      ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
-                      : 'text-slate-200 hover:bg-white/[0.06]'
-                  }`}
-                >
-                  Off
-                </button>
-                {subtitleUrls.map((sub, idx) => (
-                  <button
-                    key={`${sub.src}-${idx}`}
-                    type="button"
-                    onClick={() => {
-                      setSelectedSubIndex(idx);
-                      setActiveDrawer(null);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs ${
-                      selectedSubIndex === idx
-                        ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
-                        : 'text-slate-200 hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    <span className="truncate">{sub.lang}</span>
-                  </button>
-                ))}
+                {nativeActive ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void api
+                          .nativePlayerCommand('set_subtitle_track', 'no')
+                          .catch(() => {});
+                        setNativeSelectedSid(null);
+                        setActiveDrawer(null);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs ${
+                        nativeSelectedSid == null
+                          ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
+                          : 'text-slate-200 hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      <span>Off</span>
+                      {nativeSelectedSid == null && <Check className="h-3.5 w-3.5" />}
+                    </button>
+                    {nativeSubtitleTracks.map((sub, idx) => {
+                      const active = nativeSelectedSid === sub.id;
+                      return (
+                        <button
+                          key={`${sub.id}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            void api
+                              .nativePlayerCommand('set_subtitle_track', sub.id)
+                              .catch(() => {});
+                            setNativeSelectedSid(sub.id);
+                            setActiveDrawer(null);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-xs ${
+                            active
+                              ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
+                              : 'text-slate-200 hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {formatNativeTrackLabel(sub, idx, 'sub')}
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1">
+                            <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+                              {sub.external ? 'Ext' : 'MKV'}
+                            </span>
+                            {active && <Check className="h-3.5 w-3.5" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSubIndex(-1);
+                        setActiveDrawer(null);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs ${
+                        selectedSubIndex === -1
+                          ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
+                          : 'text-slate-200 hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      Off
+                    </button>
+                    {subtitleUrls.map((sub, idx) => (
+                      <button
+                        key={`${sub.src}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSubIndex(idx);
+                          setActiveDrawer(null);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs ${
+                          selectedSubIndex === idx
+                            ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
+                            : 'text-slate-200 hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <span className="truncate">{sub.lang}</span>
+                      </button>
+                    ))}
+                  </>
+                )}
               </div>
             )}
 
             {activeDrawer === 'audio' && (
               <div className="absolute right-0 bottom-12 max-h-80 w-72 transform-gpu space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-[#12151C]/95 p-2 shadow-2xl">
-                {/* HLS embedded audio tracks */}
-                {hlsAudioTracks.length > 0 && (
+                {/* Native libmpv embedded/stream audio tracks */}
+                {nativeActive && nativeAudioTracks.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Audio Tracks
+                    </p>
+                    {nativeAudioTracks.map((trk, idx) => {
+                      const active = nativeSelectedAid === trk.id;
+                      return (
+                        <button
+                          key={`${trk.id}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            void api
+                              .nativePlayerCommand('set_audio_track', trk.id)
+                              .catch(() => {});
+                            setNativeSelectedAid(trk.id);
+                            setActiveDrawer(null);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-xs ${
+                            active
+                              ? 'bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]'
+                              : 'text-slate-200 hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {formatNativeTrackLabel(trk, idx, 'audio')}
+                          </span>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* HLS embedded audio tracks (Web Player) */}
+                {!nativeActive && hlsAudioTracks.length > 0 && (
                   <div className="space-y-1">
                     <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                       Stream Audio Tracks
@@ -2179,8 +3031,8 @@ export function VideoPlayer({
                   </div>
                 )}
 
-                {/* Direct file embedded audio tracks (probed via ffprobe) */}
-                {probedMedia && probedMedia.audioTracks.length > 0 && (
+                {/* Direct file embedded audio tracks (probed via ffprobe in Web Player) */}
+                {!nativeActive && probedMedia && probedMedia.audioTracks.length > 0 && (
                   <div className="space-y-1">
                     <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                       Embedded Audio Tracks
@@ -2233,7 +3085,9 @@ export function VideoPlayer({
                           key={`${lnk.url}-${idx}`}
                           type="button"
                           onClick={() => {
-                            const pos = isRemuxActiveRef.current
+                            const pos = nativeActiveRef.current
+                              ? currentTimeRef.current
+                              : isRemuxActiveRef.current
                               ? remuxOffsetRef.current + (videoRef.current?.currentTime ?? 0)
                               : videoRef.current?.currentTime ?? currentTimeRef.current;
                             setStreamError(null);
@@ -2261,8 +3115,10 @@ export function VideoPlayer({
                   </div>
                 )}
 
-                {hlsAudioTracks.length === 0 &&
-                  (!probedMedia || probedMedia.audioTracks.length === 0) &&
+                {(nativeActive
+                  ? nativeAudioTracks.length === 0
+                  : hlsAudioTracks.length === 0 &&
+                    (!probedMedia || probedMedia.audioTracks.length === 0)) &&
                   !session.links.some((l) => extractLinkLanguageHint(l.name, l.source) !== null) && (
                     <p className="px-2 py-3 text-center text-xs text-slate-400">
                       Single default audio track on this source. Try switching servers under Sources if dubbed audio is listed separately.
@@ -2273,7 +3129,53 @@ export function VideoPlayer({
 
             {activeDrawer === 'sources' && (
               <div className="absolute right-0 bottom-12 max-h-80 w-80 transform-gpu space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-[#12151C]/95 p-2 shadow-2xl">
-                {hlsLevels.length > 1 && (
+                {nativeActive && nativeVideoTracks.length > 1 && (
+                  <div className="space-y-1 border-b border-white/10 pb-2">
+                    <p className="px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Stream Quality
+                    </p>
+                    <div className="flex flex-wrap gap-1 px-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void api
+                            .nativePlayerCommand('set_video_track', 'auto')
+                            .catch(() => {});
+                          setNativeVideoAuto(true);
+                        }}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                          nativeVideoAuto
+                            ? 'bg-[var(--accent-brand)] text-[#14171C]'
+                            : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                        }`}
+                      >
+                        Auto
+                      </button>
+                      {nativeVideoTracks.map((trk, idx) => (
+                        <button
+                          key={`${trk.id}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            void api
+                              .nativePlayerCommand('set_video_track', trk.id)
+                              .catch(() => {});
+                            setNativeVideoAuto(false);
+                            setNativeSelectedVid(trk.id);
+                          }}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                            !nativeVideoAuto && nativeSelectedVid === trk.id
+                              ? 'bg-[var(--accent-brand)] text-[#14171C]'
+                              : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                          }`}
+                        >
+                          {formatNativeVideoLabel(trk, idx)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {!nativeActive && hlsLevels.length > 1 && (
                   <div className="space-y-1 border-b border-white/10 pb-2">
                     <p className="px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                       Stream Quality
@@ -2315,9 +3217,17 @@ export function VideoPlayer({
                 )}
 
                 <div className="space-y-1">
-                  <p className="px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Servers ({session.links.length})
-                  </p>
+                  <div className="flex items-center justify-between gap-2 px-2">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Servers ({session.links.length})
+                    </p>
+                    {session.extractingMore && (
+                      <span className="inline-flex items-center gap-1 text-[10px] text-slate-400">
+                        <Loader2 className="h-3 w-3 animate-spin text-[var(--accent-brand)]" />
+                        Scanning more servers...
+                      </span>
+                    )}
+                  </div>
                   {session.links.map((link, idx) => {
                     const langHint = extractLinkLanguageHint(link.name, link.source);
                     return (
@@ -2325,7 +3235,9 @@ export function VideoPlayer({
                         key={`${link.url}-${idx}`}
                         type="button"
                         onClick={() => {
-                          const pos = isRemuxActiveRef.current
+                          const pos = nativeActiveRef.current
+                            ? currentTimeRef.current
+                            : isRemuxActiveRef.current
                             ? remuxOffsetRef.current + (videoRef.current?.currentTime ?? 0)
                             : videoRef.current?.currentTime ?? currentTime;
                           setStreamError(null);

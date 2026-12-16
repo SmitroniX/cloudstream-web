@@ -1,4 +1,77 @@
-import type { StreamLink } from '../types/cloudstream';
+import type { StreamLink, StreamPerformanceMode } from '../types/cloudstream';
+
+export const LAST_THROUGHPUT_STORAGE_KEY = 'cs_last_throughput_bps';
+
+export function recordMeasuredBandwidthBps(bps: number): void {
+  if (!Number.isFinite(bps) || bps <= 0) return;
+  try {
+    localStorage.setItem(LAST_THROUGHPUT_STORAGE_KEY, String(Math.round(bps)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readMeasuredBandwidthBps(): number | null {
+  try {
+    const raw = localStorage.getItem(LAST_THROUGHPUT_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof navigator !== 'undefined') {
+    const conn = (navigator as Navigator & {
+      connection?: { downlink?: number };
+    }).connection;
+    if (
+      conn &&
+      typeof conn.downlink === 'number' &&
+      Number.isFinite(conn.downlink) &&
+      conn.downlink > 0
+    ) {
+      // navigator.connection.downlink is in megabits/sec -> convert to bytes/sec
+      return (conn.downlink * 1_000_000) / 8;
+    }
+  }
+  return null;
+}
+
+/**
+ * Adapts `preferredQuality` to measured bandwidth and `streamPerformanceMode`.
+ * - slow (< 2 MB/s) or `saver` -> 720p cap
+ * - medium (2-6 MB/s) -> 1080p cap
+ * - fast (>= 6 MB/s) or `turbo` -> `preferredQuality`
+ */
+export function getEffectivePreferredQuality(
+  preferredQuality: number,
+  streamPerformanceMode?: StreamPerformanceMode,
+): number {
+  const capQuality = (cap: number) =>
+    preferredQuality > 0 ? Math.min(preferredQuality, cap) : cap;
+
+  if (streamPerformanceMode === 'saver') {
+    return capQuality(720);
+  }
+  if (streamPerformanceMode === 'turbo') {
+    return preferredQuality;
+  }
+
+  const bps = readMeasuredBandwidthBps();
+  if (bps === null) {
+    return preferredQuality;
+  }
+
+  const mbps = bps / (1024 * 1024);
+  if (mbps < 2) {
+    return capQuality(720);
+  }
+  if (mbps < 6) {
+    return capQuality(1080);
+  }
+  return preferredQuality;
+}
 
 export function isPlayableStreamLink(link: StreamLink): boolean {
   return (
@@ -74,4 +147,16 @@ export function pickBestStreamIndex(
   }
 
   return bestIdx;
+}
+
+export function pickBestStreamIndexForSpeed(
+  links: StreamLink[],
+  preferredQuality: number,
+  streamPerformanceMode?: StreamPerformanceMode,
+): number {
+  const effectiveQuality = getEffectivePreferredQuality(
+    preferredQuality,
+    streamPerformanceMode,
+  );
+  return pickBestStreamIndex(links, effectiveQuality);
 }

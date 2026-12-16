@@ -215,7 +215,9 @@ impl TurboPrefetcher {
 
     async fn probe_upstream_ranges(&self) -> Option<TurboMeta> {
         let client = self.http_client();
-        let req_headers = build_range_headers(&self.headers, self.referer.as_deref(), "bytes=0-0");
+        let range_val = format!("bytes=0-{}", TURBO_CHUNK_SIZE - 1);
+        let req_headers = build_range_headers(&self.headers, self.referer.as_deref(), &range_val);
+        let started_at = Instant::now();
         let resp = client.get(&self.url).headers(req_headers).send().await.ok()?;
 
         if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -240,8 +242,17 @@ impl TurboPrefetcher {
             .unwrap_or("application/octet-stream")
             .to_string();
 
-        // Drain the tiny 1-byte body cleanly so the connection returns to the HTTP pool.
-        let _ = resp.bytes().await;
+        if let Ok(bytes) = resp.bytes().await {
+            if bytes.len() == TURBO_CHUNK_SIZE as usize {
+                let elapsed_secs = started_at.elapsed().as_secs_f64().max(0.001);
+                let sample_bps = (bytes.len() as f64) / elapsed_secs;
+                let mut st = self.cache.lock().await;
+                if st.ewma_bps == 0.0 {
+                    st.ewma_bps = sample_bps;
+                }
+                st.chunks.entry(0).or_insert(ChunkSlot::Ready(bytes));
+            }
+        }
 
         Some(TurboMeta {
             total_size,
@@ -770,4 +781,133 @@ fn apply_range_cors(headers: &mut HeaderMap) {
         ACCESS_CONTROL_EXPOSE_HEADERS,
         HeaderValue::from_static("Content-Length, Content-Range, Accept-Ranges, Content-Type"),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn zero_rtt_probe_caches_chunk_zero_and_skips_body_on_small_or_200() {
+        let total_size = MIN_TURBO_FILE_SIZE as usize + 512;
+        let payload: Arc<Vec<u8>> = Arc::new((0..total_size).map(|i| (i & 0xFF) as u8).collect());
+        let requests = Arc::new(AtomicUsize::new(0));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let payload_srv = Arc::clone(&payload);
+        let reqs_srv = Arc::clone(&requests);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let data = Arc::clone(&payload_srv);
+                let reqs = Arc::clone(&reqs_srv);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    reqs.fetch_add(1, Ordering::SeqCst);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                    let range_hdr = req
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                        .and_then(|l| l.split_once(':'))
+                        .map(|(_, v)| v.trim().to_string());
+
+                    if path == "/full200" {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        );
+                        let _ = socket.write_all(hdr.as_bytes()).await;
+                        let _ = socket.write_all(&data).await;
+                        return;
+                    }
+
+                    if path == "/small" {
+                        let small_len = 1024usize;
+                        let hdr = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes 0-1023/{small_len}\r\nContent-Length: {small_len}\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = socket.write_all(hdr.as_bytes()).await;
+                        let _ = socket.write_all(&data[..small_len]).await;
+                        return;
+                    }
+
+                    if let Some(rng) = range_hdr {
+                        assert_eq!(rng, format!("bytes=0-{}", TURBO_CHUNK_SIZE - 1));
+                        let end = (TURBO_CHUNK_SIZE as usize - 1).min(data.len() - 1);
+                        let slice = &data[0..=end];
+                        let hdr = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            end,
+                            data.len(),
+                            slice.len()
+                        );
+                        let _ = socket.write_all(hdr.as_bytes()).await;
+                        let _ = socket.write_all(slice).await;
+                    }
+                });
+            }
+        });
+
+        let client = Arc::new(RwLock::new(reqwest::Client::new()));
+        let mode = Arc::new(RwLock::new(StreamPerformanceMode::Auto));
+
+        // 1. 206 >= MIN_TURBO_FILE_SIZE caches chunk 0 directly during probe
+        let pf = TurboPrefetcher::new(
+            format!("http://127.0.0.1:{}/movie.mp4", addr.port()),
+            None,
+            HashMap::new(),
+            Arc::clone(&client),
+            Arc::clone(&mode),
+        );
+        let meta = pf.probe_meta().await.expect("expected turbo meta");
+        assert_eq!(meta.total_size, total_size as u64);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+        {
+            let st = pf.cache.lock().await;
+            assert!(st.ewma_bps > 0.0);
+            match st.chunks.get(&0) {
+                Some(ChunkSlot::Ready(b)) => assert_eq!(b.len(), TURBO_CHUNK_SIZE as usize),
+                _ => panic!("expected chunk 0 to be cached from zero-RTT probe"),
+            }
+        }
+
+        let chunk0 = pf.get_chunk(0, total_size as u64).await.unwrap();
+        assert_eq!(&chunk0[..], &payload[..TURBO_CHUNK_SIZE as usize]);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        let st = pf.cache.lock().await;
+        assert_eq!(st.cache_hits, 1);
+        assert_eq!(st.cache_misses, 0);
+        drop(st);
+
+        // 2. 200 OK returns None
+        let pf_200 = TurboPrefetcher::new(
+            format!("http://127.0.0.1:{}/full200", addr.port()),
+            None,
+            HashMap::new(),
+            Arc::clone(&client),
+            Arc::clone(&mode),
+        );
+        assert!(pf_200.probe_meta().await.is_none());
+
+        // 3. < MIN_TURBO_FILE_SIZE returns None
+        let pf_small = TurboPrefetcher::new(
+            format!("http://127.0.0.1:{}/small", addr.port()),
+            None,
+            HashMap::new(),
+            Arc::clone(&client),
+            Arc::clone(&mode),
+        );
+        assert!(pf_small.probe_meta().await.is_none());
+    }
 }

@@ -194,3 +194,16 @@ video::cue {
   line-height: 1.4;
   font-family: Inter, "Segoe UI", sans-serif;
 }
+
+/* Transparent WebView2 backing while native libmpv renders into the main HWND */
+html.cs-native-video-active,
+html.cs-native-video-active body,
+html.cs-native-video-active #root,
+html.cs-native-video-active #root > div {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+html.cs-native-video-active #root > div > :not(.cs-native-player-overlay) {
+  visibility: hidden !important;
+}

@@ -180,6 +180,12 @@ export interface LoadLinksResult {
   subtitles: SubtitleTrack[];
 }
 
+export interface StreamLinkFoundEvent {
+  streamId: string;
+  link?: StreamLink | null;
+  subtitle?: SubtitleTrack | null;
+}
+
 export type LibraryStatus =
   | 'favorite'
   | 'watching'
@@ -515,4 +521,79 @@ export interface StreamStatsSnapshot {
   cacheMisses: number;
   turboActive: boolean;
   dohProvider: string;
+}
+
+export interface NativePlayerAvailability {
+  available: boolean;
+  path?: string | null;
+  backend: string;
+}
+
+export interface NativePlayerTrack {
+  id: number;
+  trackType: string;
+  title?: string | null;
+  lang?: string | null;
+  codec?: string | null;
+  channels?: number | null;
+  width?: number | null;
+  height?: number | null;
+  selected: boolean;
+  external: boolean;
+}
+
+export interface NativePlayerState {
+  active: boolean;
+  videoReady: boolean;
+  paused: boolean;
+  pausedForCache: boolean;
+  bufferingPercent: number;
+  timePos: number;
+  duration: number;
+  bufferedEnd: number;
+  volume: number;
+  muted: boolean;
+  speed: number;
+  eofReached: boolean;
+  audioTracks: NativePlayerTrack[];
+  subtitleTracks: NativePlayerTrack[];
+  videoTracks: NativePlayerTrack[];
+  selectedAid?: number | null;
+  selectedSid?: number | null;
+  selectedVid?: number | null;
+  error?: string | null;
+}
+
+export interface NativeSubtitleStyle {
+  fontSize?: number | null;
+  fontFamily?: SubtitleFontFamily | null;
+  color?: string | null;
+  bgColor?: string | null;
+  bgOpacity?: number | null;
+  edgeStyle?: SubtitleEdgeStyle | null;
+  bottomOffset?: number | null;
+  delayMs?: number | null;
+}
+
+export interface NativeExternalSubtitle {
+  url: string;
+  lang?: string | null;
+  title?: string | null;
+  selected?: boolean;
+}
+
+export interface NativePlayerOpenRequest {
+  url: string;
+  startSecs?: number | null;
+  volume?: number | null;
+  muted?: boolean | null;
+  playbackRate?: number | null;
+  resizeMode?: ResizeMode | null;
+  subtitles?: NativeExternalSubtitle[];
+  subtitleStyle?: NativeSubtitleStyle | null;
+  streamPerformanceMode?: StreamPerformanceMode | null;
+  allowInsecureSsl?: boolean | null;
+  title?: string | null;
+  referer?: string | null;
+  headers?: Record<string, string> | null;
 }

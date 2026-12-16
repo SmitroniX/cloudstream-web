@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 
-/// Paths to the self-extracted Java runtime binary and `cs3-runtime-all.jar`.
+/// Paths to the self-extracted Java runtime binary, `cs3-runtime-all.jar`,
+/// and optional bundled `libmpv` shared library.
 #[derive(Debug, Clone)]
 pub struct ExtractedRuntime {
     pub java_path: PathBuf,
     pub jar_path: PathBuf,
+    pub libmpv_path: Option<PathBuf>,
 }
 
 #[cfg(not(feature = "embed-runtime"))]
@@ -39,6 +41,17 @@ fn java_relative_path() -> &'static Path {
 }
 
 #[cfg_attr(not(feature = "embed-runtime"), allow(dead_code))]
+fn libmpv_relative_path() -> &'static Path {
+    if cfg!(windows) {
+        Path::new("libmpv-2.dll")
+    } else if cfg!(target_os = "macos") {
+        Path::new("libmpv.2.dylib")
+    } else {
+        Path::new("libmpv.so.2")
+    }
+}
+
+#[cfg_attr(not(feature = "embed-runtime"), allow(dead_code))]
 fn extract_zip_if_needed<F: FnMut(u8, &str)>(
     runtime_root: &Path,
     runtime_hash: &str,
@@ -48,14 +61,17 @@ fn extract_zip_if_needed<F: FnMut(u8, &str)>(
     let target_dir = runtime_root.join(runtime_hash);
     let java_rel = java_relative_path();
     let jar_rel = Path::new("cs3-runtime-all.jar");
+    let libmpv_rel = libmpv_relative_path();
 
     let ready_marker = target_dir.join(".ready");
     let fast_java = target_dir.join(java_rel);
     let fast_jar = target_dir.join(jar_rel);
+    let fast_libmpv = target_dir.join(libmpv_rel);
     if ready_marker.is_file() && fast_java.is_file() && fast_jar.is_file() {
         return Ok(ExtractedRuntime {
             java_path: fast_java,
             jar_path: fast_jar,
+            libmpv_path: fast_libmpv.is_file().then_some(fast_libmpv),
         });
     }
 
@@ -100,9 +116,11 @@ fn extract_zip_if_needed<F: FnMut(u8, &str)>(
 
     cleanup_old_runtime_dirs(runtime_root, runtime_hash);
 
+    let final_libmpv = target_dir.join(libmpv_rel);
     Ok(ExtractedRuntime {
         java_path: target_dir.join(java_rel),
         jar_path: target_dir.join(jar_rel),
+        libmpv_path: final_libmpv.is_file().then_some(final_libmpv),
     })
 }
 
@@ -233,6 +251,7 @@ mod tests {
 
         assert!(extracted.java_path.is_file());
         assert!(extracted.jar_path.is_file());
+        assert!(extracted.libmpv_path.is_none());
         assert!(runtime_root.join("abc123").join(".ready").is_file());
         assert!(!runtime_root.join("oldhash123").exists());
         assert!(!runtime_root.join("abc123.tmp-9999").exists());

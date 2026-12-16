@@ -14,6 +14,7 @@ import {
   type AppSettings,
   type Episode,
   type LibraryItem,
+  type LoadLinksResult,
   type NavTab,
   type ProviderInfo,
   type RuntimeBootState,
@@ -21,6 +22,7 @@ import {
   type SearchItem,
   type SidebarMode,
   type StreamLink,
+  type StreamLinkFoundEvent,
   type SubtitleTrack,
   type ThemeName,
   type WatchProgress,
@@ -62,6 +64,8 @@ export interface PlaybackSession {
   startSecs?: number;
   episodes?: Episode[];
   currentEpisodeIndex?: number;
+  extractionStreamId?: string | null;
+  extractingMore?: boolean;
 }
 
 export interface ToastMessage {
@@ -101,6 +105,10 @@ interface AppContextValue {
   closeResumeModal: () => void;
   activePlayback: PlaybackSession | null;
   startPlayback: (session: PlaybackSession) => void;
+  registerStreamExtraction: (
+    streamId: string,
+    promise: Promise<LoadLinksResult>,
+  ) => void;
   closePlayback: () => void;
   globalSearchQuery: string;
   setGlobalSearchQuery: (q: string) => void;
@@ -144,6 +152,79 @@ function writeStoredActiveProvider(name: string): void {
   } catch {
     // ignore storage errors
   }
+}
+
+function mergeUniqueLinks(
+  existing: StreamLink[],
+  incoming: StreamLink[],
+): StreamLink[] {
+  const seen = new Set(existing.map((l) => l.url));
+  let added = false;
+  const combined = [...existing];
+  for (const link of incoming) {
+    if (!link?.url || seen.has(link.url)) continue;
+    seen.add(link.url);
+    combined.push(link);
+    added = true;
+  }
+  if (!added) return existing;
+  return combined.sort((a, b) => (b.quality || 0) - (a.quality || 0));
+}
+
+function mergeUniqueSubtitles(
+  existing: SubtitleTrack[],
+  incoming: SubtitleTrack[],
+): SubtitleTrack[] {
+  const seen = new Set(existing.map((s) => s.url));
+  let added = false;
+  const combined = [...existing];
+  for (const sub of incoming) {
+    if (!sub?.url || seen.has(sub.url)) continue;
+    seen.add(sub.url);
+    combined.push(sub);
+    added = true;
+  }
+  return added ? combined : existing;
+}
+
+function applyMergedExtraction(
+  prev: PlaybackSession | null,
+  streamId: string,
+  incomingLinks: StreamLink[],
+  incomingSubtitles: SubtitleTrack[],
+  extractingMore: boolean,
+): PlaybackSession | null {
+  if (!prev || prev.extractionStreamId !== streamId) return prev;
+  const nextLinks =
+    incomingLinks.length > 0
+      ? mergeUniqueLinks(prev.links, incomingLinks)
+      : prev.links;
+  const nextSubtitles =
+    incomingSubtitles.length > 0
+      ? mergeUniqueSubtitles(prev.subtitles, incomingSubtitles)
+      : prev.subtitles;
+  if (
+    nextLinks === prev.links &&
+    nextSubtitles === prev.subtitles &&
+    prev.extractingMore === extractingMore
+  ) {
+    return prev;
+  }
+  const activeUrl = prev.links[prev.selectedLinkIndex]?.url;
+  const nextSelectedIndex =
+    activeUrl && nextLinks !== prev.links
+      ? Math.max(
+          0,
+          nextLinks.findIndex((l) => l.url === activeUrl),
+        )
+      : prev.selectedLinkIndex;
+  return {
+    ...prev,
+    links: nextLinks,
+    subtitles: nextSubtitles,
+    selectedLinkIndex: nextSelectedIndex,
+    extractingMore,
+  };
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -525,6 +606,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {});
 
+    listen<StreamLinkFoundEvent>('stream-link-found', (event) => {
+      if (disposed) return;
+      const payload = event.payload;
+      if (!payload || typeof payload.streamId !== 'string') return;
+      const incomingLinks = payload.link ? [payload.link] : [];
+      const incomingSubtitles = payload.subtitle ? [payload.subtitle] : [];
+      if (incomingLinks.length === 0 && incomingSubtitles.length === 0) return;
+      setActivePlayback((prev) => {
+        if (
+          !prev ||
+          !prev.extractingMore ||
+          prev.extractionStreamId !== payload.streamId
+        ) {
+          return prev;
+        }
+        return applyMergedExtraction(
+          prev,
+          payload.streamId,
+          incomingLinks,
+          incomingSubtitles,
+          true,
+        );
+      });
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unlisteners.push(unlisten);
+      })
+      .catch(() => {});
+
     return () => {
       disposed = true;
       for (const unlisten of unlisteners) {
@@ -615,6 +726,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setActivePlayback(session);
   }, []);
 
+  const registerStreamExtraction = useCallback(
+    (streamId: string, promise: Promise<LoadLinksResult>) => {
+      promise
+        .then((res) => {
+          setActivePlayback((prev) =>
+            applyMergedExtraction(
+              prev,
+              streamId,
+              res.links ?? [],
+              res.subtitles ?? [],
+              false,
+            ),
+          );
+        })
+        .catch(() => {
+          setActivePlayback((prev) =>
+            applyMergedExtraction(prev, streamId, [], [], false),
+          );
+        });
+    },
+    [],
+  );
+
   const closePlayback = useCallback(() => {
     setActivePlayback(null);
     refreshWatchHistory();
@@ -667,6 +801,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         closeResumeModal,
         activePlayback,
         startPlayback,
+        registerStreamExtraction,
         closePlayback,
         globalSearchQuery,
         setGlobalSearchQuery,

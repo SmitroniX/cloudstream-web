@@ -4,6 +4,10 @@ package com.lagradost.cloudstream3.utils
 
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.SubtitleFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -206,8 +210,17 @@ abstract class ExtractorApi {
         callback: (ExtractorLink) -> Unit
     ) {
         try {
-            getUrl(url, referer, subtitleCallback, callback)
+            val completed = withTimeoutOrNull(12_000L) {
+                getUrl(url, referer, subtitleCallback, callback)
+                true
+            }
+            if (completed == null) {
+                System.err.println("[ExtractorApi:$name] Timed out extracting $url after 12000ms")
+            }
         } catch (t: Throwable) {
+            if (t is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             System.err.println("[ExtractorApi:$name] Error extracting $url: ${t.message}")
             t.printStackTrace(System.err)
         }
@@ -299,18 +312,20 @@ suspend fun loadExtractor(
     var found = false
     for (ext in matched) {
         var emitted = false
-        ext.getSafeUrl(
-            cleanUrl,
-            referer,
-            subtitleCallback = { sub ->
-                subtitleCallback(sub)
-            },
-            callback = { link ->
-                emitted = true
-                found = true
-                callback(link)
-            }
-        )
+        withTimeoutOrNull(12_000L) {
+            ext.getSafeUrl(
+                cleanUrl,
+                referer,
+                subtitleCallback = { sub ->
+                    subtitleCallback(sub)
+                },
+                callback = { link ->
+                    emitted = true
+                    found = true
+                    callback(link)
+                }
+            )
+        }
         if (emitted) break
     }
 
