@@ -1,28 +1,16 @@
 import { useState } from 'react';
-import {
-  BookOpen,
-  CheckCircle2,
-  Globe,
-  Keyboard,
-  Loader2,
-  PlayCircle,
-  Puzzle,
-  Settings,
-  Shield,
-  Sparkles,
-  Users,
-} from 'lucide-react';
+import { Check, Loader2 } from 'lucide-react';
 import { GUIDE_REPLAY_EVENT } from '../components/OnboardingGuideModal';
 import { useApp } from '../context/AppContext';
 import { GUIDE_SECTIONS, KEYBOARD_SHORTCUTS } from '../data/guideSteps';
 import type { DnsProvider } from '../types/cloudstream';
 import { extractErrorMessage } from '../utils/format';
 
-const QUICK_DNS_OPTIONS: Array<{ id: DnsProvider; label: string; desc: string }> = [
-  { id: 'cloudflare', label: 'Cloudflare (1.1.1.1)', desc: 'Fastest DoH bypass for most ISP blocks' },
-  { id: 'adguard', label: 'AdGuard DoH', desc: 'Encrypted DNS + tracker & ad filtering' },
-  { id: 'google', label: 'Google (8.8.8.8)', desc: 'Reliable global DNS-over-HTTPS resolver' },
-  { id: 'system', label: 'System Default', desc: 'Use OS/router DNS without DoH tunneling' },
+const DNS_CHOICES: Array<{ id: DnsProvider; label: string; note: string }> = [
+  { id: 'system', label: 'System Default', note: 'Use your device DNS' },
+  { id: 'cloudflare', label: 'Cloudflare 1.1.1.1', note: 'Fast encrypted DoH bypass' },
+  { id: 'adguard', label: 'AdGuard DoH', note: 'Encrypted DNS + ad filter' },
+  { id: 'google', label: 'Google 8.8.8.8', note: 'Global DoH resolver' },
 ];
 
 export function GuidePage() {
@@ -30,11 +18,15 @@ export function GuidePage() {
   const [selectedId, setSelectedId] = useState<string>(GUIDE_SECTIONS[0].id);
   const [savingDns, setSavingDns] = useState<DnsProvider | null>(null);
 
+  const activeSection =
+    GUIDE_SECTIONS.find((s) => s.id === selectedId) ?? GUIDE_SECTIONS[0];
+
   const handleApplyDns = async (dns: DnsProvider, label: string) => {
+    if (savingDns || settings.dnsProvider === dns) return;
     setSavingDns(dns);
     try {
       await updateSettings({ ...settings, dnsProvider: dns });
-      notify(`Active DNS switched to ${label}`, 'success');
+      notify(`DNS switched to ${label}`, 'success');
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     } finally {
@@ -43,186 +35,181 @@ export function GuidePage() {
   };
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-6 space-y-7">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="flex h-full flex-col overflow-hidden">
+      {/* Minimal Header */}
+      <div className="flex items-center justify-between border-b border-white/[0.06] px-6 py-4">
         <div>
-          <h1 className="flex items-center gap-2.5 text-xl font-bold text-white">
-            <BookOpen className="h-5 w-5 text-[var(--accent-brand)]" />
-            App Guide, Extension Setup &amp; ISP Bypass
-          </h1>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            Step-by-step walkthrough for installing repositories, bypassing ISP DNS blocks, Watch Together, and keyboard controls.
+          <h1 className="text-lg font-semibold text-white">Guide &amp; Help</h1>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Setup steps, ISP block bypass, Watch Together, and shortcuts.
           </p>
         </div>
 
         <button
           type="button"
           onClick={() => window.dispatchEvent(new Event(GUIDE_REPLAY_EVENT))}
-          className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-4 py-2 text-xs font-semibold text-[#14171C] hover:bg-[var(--accent-brand-hover)]"
+          className="rounded-lg border border-white/10 bg-[var(--bg-control)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[var(--bg-control-hover)]"
         >
-          <PlayCircle className="h-4 w-4" />
-          Replay Welcome Tour
+          Run Setup
         </button>
       </div>
 
-      {/* Topic Pills */}
-      <div className="flex flex-wrap gap-2">
-        {GUIDE_SECTIONS.map((sec) => (
-          <button
-            key={sec.id}
-            type="button"
-            onClick={() => setSelectedId(sec.id)}
-            className={`rounded-full px-4 py-1.5 text-xs transition-colors ${
-              selectedId === sec.id
-                ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)]'
-                : 'bg-[var(--bg-control)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
-            }`}
-          >
-            {sec.title}
-          </button>
-        ))}
-      </div>
-
-      {/* Quick 1-Click ISP Bypass & Setup Actions */}
-      <section className="rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Shield className="h-4 w-4 text-emerald-400" />
-            <h2 className="text-sm font-bold text-white">
-              Quick ISP Block Bypass (Encrypted DNS over HTTPS)
-            </h2>
-          </div>
-          <span className="rounded-full bg-emerald-500/15 px-3 py-0.5 text-[11px] font-semibold uppercase text-emerald-300">
-            Active: {settings.dnsProvider}
-          </span>
-        </div>
-
-        <p className="text-xs text-[var(--text-secondary)]">
-          If providers show empty results or fail to load because your ISP blocks streaming domains, switch your encrypted DNS resolver in one click below:
-        </p>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {QUICK_DNS_OPTIONS.map((opt) => {
-            const active = settings.dnsProvider === opt.id;
-            const busy = savingDns === opt.id;
+      {/* Clean 2-Column Documentation Layout */}
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        {/* Left Topic Index */}
+        <nav
+          aria-label="Guide topics"
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-white/[0.06] px-4 py-3 md:w-52 md:flex-col md:border-r md:border-b-0 md:px-3 md:py-5"
+        >
+          {GUIDE_SECTIONS.map((sec) => {
+            const active = sec.id === activeSection.id;
             return (
               <button
-                key={opt.id}
+                key={sec.id}
                 type="button"
-                disabled={busy}
-                onClick={() => handleApplyDns(opt.id, opt.label)}
-                className={`rounded-2xl border p-3.5 text-left transition-all ${
+                onClick={() => setSelectedId(sec.id)}
+                className={`shrink-0 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
                   active
-                    ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]'
-                    : 'border-white/[0.06] bg-[var(--bg-stage)] hover:border-white/20'
+                    ? 'bg-white/[0.08] font-semibold text-white'
+                    : 'text-[var(--text-secondary)] hover:bg-white/[0.04] hover:text-white'
                 }`}
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-white">{opt.label}</span>
-                  {busy ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-brand)]" />
-                  ) : active ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
-                  ) : (
-                    <Globe className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                  )}
-                </div>
-                <p className="mt-1 text-[11px] text-[var(--text-secondary)]">{opt.desc}</p>
+                {sec.title}
               </button>
             );
           })}
-        </div>
+        </nav>
 
-        <div className="flex flex-wrap gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => setActiveTab('extensions')}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--bg-control-hover)]"
-          >
-            <Puzzle className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
-            Manage Extensions &amp; Domains
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('settings')}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--bg-control-hover)]"
-          >
-            <Settings className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-            Configure HTTP Proxy / User-Agent
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('watch_together')}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--bg-control-hover)]"
-          >
-            <Users className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
-            Open Watch Together
-          </button>
-        </div>
-      </section>
+        {/* Right Reading Pane */}
+        <div className="flex-1 overflow-y-auto px-6 py-6">
+          <div className="max-w-xl space-y-6">
+            <div>
+              <h2 className="text-base font-semibold text-white">
+                {activeSection.title}
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                {activeSection.summary}
+              </p>
+            </div>
 
-      {/* Walkthrough Cards */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        {GUIDE_SECTIONS.map((sec) => {
-          const highlighted = sec.id === selectedId;
-          return (
-            <section
-              key={sec.id}
-              className={`rounded-3xl border p-6 space-y-4 transition-colors ${
-                highlighted
-                  ? 'border-[var(--accent-brand)]/50 bg-[var(--bg-sidebar)]'
-                  : 'border-white/[0.06] bg-[var(--bg-sidebar)]'
-              }`}
-            >
-              <div>
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-brand)]">
-                  {sec.badge}
-                </span>
-                <h3 className="mt-0.5 text-base font-bold text-white">{sec.title}</h3>
-                <p className="mt-1 text-xs text-[var(--text-secondary)]">{sec.subtitle}</p>
+            {activeSection.items.length > 0 && (
+              <dl className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
+                {activeSection.items.map((item) => (
+                  <div key={item.label} className="py-4">
+                    <dt className="text-xs font-semibold text-white">{item.label}</dt>
+                    <dd className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      {item.detail}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+
+            {/* Inline Quick Controls per topic */}
+            {activeSection.id === 'extensions' && (
+              <div className="flex flex-wrap gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('extensions')}
+                  className="rounded-lg bg-[var(--pill-active-bg)] px-4 py-2 text-xs font-semibold text-[var(--pill-active-text)] transition-opacity hover:opacity-90"
+                >
+                  Open Extensions
+                </button>
               </div>
+            )}
 
-              <div className="space-y-2.5">
-                {sec.bullets.map((b) => (
-                  <div key={b.heading} className="rounded-2xl bg-[var(--bg-stage)] p-3.5">
-                    <div className="flex items-start gap-2">
-                      <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
-                      <div>
-                        <p className="text-xs font-semibold text-white">{b.heading}</p>
-                        <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                          {b.detail}
-                        </p>
-                      </div>
-                    </div>
+            {activeSection.id === 'isp-bypass' && (
+              <div className="space-y-4 border-t border-white/[0.06] pt-5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-white">
+                    Encrypted DNS Resolver
+                  </span>
+                  <span className="text-xs text-[var(--text-secondary)]">
+                    Active: {settings.dnsProvider}
+                  </span>
+                </div>
+
+                <div className="divide-y divide-white/[0.06] overflow-hidden rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)]">
+                  {DNS_CHOICES.map((opt) => {
+                    const active = settings.dnsProvider === opt.id;
+                    const busy = savingDns === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={busyDnsDisabled(savingDns)}
+                        onClick={() => handleApplyDns(opt.id, opt.label)}
+                        className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-white/[0.03] disabled:opacity-60"
+                      >
+                        <div>
+                          <p className="text-xs font-medium text-white">{opt.label}</p>
+                          <p className="text-[11px] text-[var(--text-secondary)]">
+                            {opt.note}
+                          </p>
+                        </div>
+                        {busy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-secondary)]" />
+                        ) : active ? (
+                          <Check className="h-4 w-4 text-white" />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('extensions')}
+                    className="rounded-lg border border-white/10 bg-[var(--bg-control)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[var(--bg-control-hover)]"
+                  >
+                    Extension Domain Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('settings')}
+                    className="rounded-lg border border-white/10 bg-[var(--bg-control)] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[var(--bg-control-hover)]"
+                  >
+                    Network Settings
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activeSection.id === 'watch-together' && (
+              <div className="flex flex-wrap gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('watch_together')}
+                  className="rounded-lg bg-[var(--pill-active-bg)] px-4 py-2 text-xs font-semibold text-[var(--pill-active-text)] transition-opacity hover:opacity-90"
+                >
+                  Open Watch Together
+                </button>
+              </div>
+            )}
+
+            {activeSection.id === 'shortcuts' && (
+              <div className="divide-y divide-white/[0.06] border-t border-b border-white/[0.06]">
+                {KEYBOARD_SHORTCUTS.map((sc) => (
+                  <div
+                    key={sc.keys}
+                    className="flex items-center justify-between gap-4 py-2.5 text-xs"
+                  >
+                    <span className="text-[var(--text-secondary)]">{sc.action}</span>
+                    <kbd className="shrink-0 rounded-md border border-white/10 bg-[var(--bg-control)] px-2 py-0.5 font-mono text-[11px] text-white">
+                      {sc.keys}
+                    </kbd>
                   </div>
                 ))}
               </div>
-            </section>
-          );
-        })}
-
-        {/* Keyboard Shortcuts Cheat Sheet */}
-        <section className="rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-6 space-y-4">
-          <div className="flex items-center gap-2">
-            <Keyboard className="h-4 w-4 text-[var(--accent-brand)]" />
-            <h3 className="text-base font-bold text-white">Keyboard &amp; Mouse Shortcuts</h3>
+            )}
           </div>
-          <div className="space-y-2">
-            {KEYBOARD_SHORTCUTS.map((sc) => (
-              <div
-                key={sc.keys}
-                className="flex items-center justify-between gap-3 rounded-xl bg-[var(--bg-stage)] px-3.5 py-2.5 text-xs"
-              >
-                <span className="text-[var(--text-secondary)]">{sc.action}</span>
-                <kbd className="shrink-0 rounded-lg bg-[var(--bg-control)] px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--accent-brand)]">
-                  {sc.keys}
-                </kbd>
-              </div>
-            ))}
-          </div>
-        </section>
+        </div>
       </div>
     </div>
   );
+}
+
+function busyDnsDisabled(savingDns: DnsProvider | null): boolean {
+  return savingDns !== null;
 }

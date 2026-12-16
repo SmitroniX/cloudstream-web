@@ -268,6 +268,7 @@ async fn run_ws_session(socket: WebSocket, hub: Arc<WatchTogetherHub>, room_code
     let writer_task = tokio::spawn(async move {
         loop {
             tokio::select! {
+                biased;
                 Some(direct_msg) = direct_rx.recv() => {
                     if ws_sender.send(Message::Text(direct_msg.into())).await.is_err() {
                         break;

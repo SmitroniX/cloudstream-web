@@ -69,6 +69,7 @@ export function ExtensionsPage() {
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [restartingRuntime, setRestartingRuntime] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [showTechDetails, setShowTechDetails] = useState(false);
 
   // Repo Preview Modal state
   const [previewTargetUrl, setPreviewTargetUrl] = useState<string | null>(null);
@@ -491,8 +492,8 @@ export function ExtensionsPage() {
         <div>
           <h1 className="text-xl font-bold text-white">Extensions & Repositories</h1>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            Manage CloudStream repositories (<code className="text-[var(--accent-brand)]">cloudstreamrepo://</code>),{' '}
-            <code className="text-[var(--accent-brand)]">.cs3</code> plugins, and the JVM runtime.
+            Install repositories (<code className="text-[var(--accent-brand)]">cloudstreamrepo://</code>) and{' '}
+            <code className="text-[var(--accent-brand)]">.cs3</code> extensions to browse and stream content.
           </p>
         </div>
 
@@ -549,7 +550,7 @@ export function ExtensionsPage() {
             </div>
             <div>
               <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                JVM .cs3 Runtime Diagnostics
+                Extension Engine
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
                     runtimeStatus?.running
@@ -557,12 +558,11 @@ export function ExtensionsPage() {
                       : 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]'
                   }`}
                 >
-                  {runtimeStatus?.running ? 'Running' : 'Offline'}
+                  {runtimeStatus?.running ? 'Ready' : 'Offline'}
                 </span>
               </div>
               <p className="text-xs text-[var(--text-secondary)]">
-                Java {runtimeStatus?.javaVersion ?? 'Unknown'} ·{' '}
-                {runtimeStatus?.loadedPlugins ?? 0} loaded plugins ·{' '}
+                Built-in engine · {runtimeStatus?.loadedPlugins ?? 0} plugins ·{' '}
                 {runtimeStatus?.providerCount ?? 0} active providers
               </p>
             </div>
@@ -576,56 +576,17 @@ export function ExtensionsPage() {
 
         {diagnosticsOpen && (
           <div className="space-y-4 border-t border-white/[0.06] bg-[var(--bg-stage)] p-5">
-            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3">
-                <p className="text-[var(--text-muted)]">Java Version</p>
-                <p className="mt-1 truncate font-mono text-white">
-                  {runtimeStatus?.javaVersion ?? 'Not detected'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3">
-                <p className="text-[var(--text-muted)]">Java Executable</p>
-                <p
-                  title={runtimeStatus?.javaPath ?? ''}
-                  className="mt-1 truncate font-mono text-white"
-                >
-                  {runtimeStatus?.javaPath ?? 'Auto-discover'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3">
-                <p className="text-[var(--text-muted)]">Loaded Plugins</p>
-                <p className="mt-1 font-mono text-white">
-                  {runtimeStatus?.loadedPlugins ?? 0}
-                </p>
-              </div>
-              <div className="rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3">
-                <p className="text-[var(--text-muted)]">Providers Registered</p>
-                <p className="mt-1 font-mono text-white">
-                  {runtimeStatus?.providerCount ?? 0}
-                </p>
-              </div>
-            </div>
-
-            {runtimeStatus?.lastError && (
-              <div className="flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-500/10 p-3 text-xs text-red-200">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-                <span>{runtimeStatus.lastError}</span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
-                <Terminal className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
-                Live Sidecar stderr Logs
-              </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-[var(--text-secondary)]">
+                Self-contained extension engine bundled with the app. Restart if a freshly installed extension fails to respond.
+              </p>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={loadLogs}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-3 py-1.5 text-xs text-white hover:bg-[var(--bg-control-hover)]"
+                  onClick={() => setShowTechDetails((v) => !v)}
+                  className="rounded-full bg-[var(--bg-control)] px-3.5 py-1.5 text-xs text-[var(--text-secondary)] hover:text-white"
                 >
-                  <RefreshCw className="h-3 w-3" />
-                  Refresh Logs
+                  {showTechDetails ? 'Hide technical details' : 'Show technical details'}
                 </button>
                 <button
                   type="button"
@@ -638,16 +599,72 @@ export function ExtensionsPage() {
                   ) : (
                     <RotateCcw className="h-3 w-3" />
                   )}
-                  Restart Runtime
+                  Restart Engine
                 </button>
               </div>
             </div>
 
-            <pre className="max-h-52 overflow-y-auto rounded-xl border border-white/[0.06] bg-[#0D1014] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
-              {logs.length > 0
-                ? logs.join('\n')
-                : 'No stderr log entries captured yet.'}
-            </pre>
+            {runtimeStatus?.lastError && (
+              <div className="flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-500/10 p-3 text-xs text-red-200">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                <span>{runtimeStatus.lastError}</span>
+              </div>
+            )}
+
+            {(showTechDetails || Boolean(runtimeStatus?.lastError)) && (
+              <div className="space-y-3 border-t border-white/[0.06] pt-3">
+                <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3">
+                    <p className="text-[var(--text-muted)]">Engine Version</p>
+                    <p className="mt-1 truncate font-mono text-white">
+                      {runtimeStatus?.javaVersion ?? 'Bundled'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3">
+                    <p className="text-[var(--text-muted)]">Engine Binary</p>
+                    <p
+                      title={runtimeStatus?.javaPath ?? ''}
+                      className="mt-1 truncate font-mono text-white"
+                    >
+                      {runtimeStatus?.javaPath ?? 'Auto-discover'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3">
+                    <p className="text-[var(--text-muted)]">Loaded Plugins</p>
+                    <p className="mt-1 font-mono text-white">
+                      {runtimeStatus?.loadedPlugins ?? 0}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3">
+                    <p className="text-[var(--text-muted)]">Providers Registered</p>
+                    <p className="mt-1 font-mono text-white">
+                      {runtimeStatus?.providerCount ?? 0}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
+                    <Terminal className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+                    Engine Logs
+                  </div>
+                  <button
+                    type="button"
+                    onClick={loadLogs}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-3 py-1.5 text-xs text-white hover:bg-[var(--bg-control-hover)]"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Refresh Logs
+                  </button>
+                </div>
+
+                <pre className="max-h-52 overflow-y-auto rounded-xl border border-white/[0.06] bg-[#0D1014] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {logs.length > 0
+                    ? logs.join('\n')
+                    : 'No log entries captured yet.'}
+                </pre>
+              </div>
+            )}
           </div>
         )}
       </section>

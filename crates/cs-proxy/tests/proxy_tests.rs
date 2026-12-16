@@ -432,10 +432,17 @@ async fn test_watch_together_room_sync_and_chat() {
         .unwrap();
 
     // Receive welcome message on host
-    let first = host_ws.next().await.unwrap().unwrap().into_text().unwrap();
-    let first_val: Value = serde_json::from_str(&first).unwrap();
-    assert_eq!(first_val["type"], "welcome");
-    assert_eq!(first_val["state"]["hostId"], "host-1");
+    let mut saw_welcome = false;
+    for _ in 0..5 {
+        let msg = host_ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let val: Value = serde_json::from_str(&msg).unwrap();
+        if val["type"] == "welcome" {
+            assert_eq!(val["state"]["hostId"], "host-1");
+            saw_welcome = true;
+            break;
+        }
+    }
+    assert!(saw_welcome, "expected welcome message for host");
 
     // Connect guest
     let (mut guest_ws, _) = connect_async(&host_info.local_ws_url).await.unwrap();

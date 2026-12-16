@@ -4,6 +4,8 @@ import {
   ArchiveRestore,
   Captions,
   Check,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
   FolderOpen,
@@ -65,7 +67,7 @@ const SECTIONS: Array<{
   { id: 'network', label: 'Network & DNS', icon: Globe },
   { id: 'storage', label: 'Downloads & Storage', icon: HardDrive },
   { id: 'backup', label: 'Backup & Restore', icon: ArchiveRestore },
-  { id: 'runtime', label: 'Runtime & Updates', icon: Cpu },
+  { id: 'runtime', label: 'System', icon: Cpu },
 ];
 
 const PLAYER_MODES: Array<{ id: PlayerMode; label: string; desc: string }> = [
@@ -162,6 +164,7 @@ export function SettingsPage() {
   const [backupBusy, setBackupBusy] = useState<'export' | 'import' | null>(null);
   const [registeringProtocol, setRegisteringProtocol] = useState(false);
   const [restartingRuntime, setRestartingRuntime] = useState(false);
+  const [showAdvancedEngine, setShowAdvancedEngine] = useState(false);
 
   useEffect(() => {
     setDraft(settings);
@@ -1552,60 +1555,14 @@ export function SettingsPage() {
 
             {activeSection === 'runtime' && (
               <section className="space-y-5 rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-6">
-                <h2 className="text-base font-bold text-white">JVM Runtime & OS Integration</h2>
-
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                      Java Runtime Path Override
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={draft.javaPath ?? ''}
-                        onChange={(e) =>
-                          setDraft((p) => ({
-                            ...p,
-                            javaPath: e.target.value || null,
-                          }))
-                        }
-                        placeholder="Auto-discover JAVA_HOME / PATH"
-                        className="h-10 flex-1 rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white placeholder:text-[var(--text-muted)] focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleBrowsePath('javaPath', 'Select Java Binary')}
-                        className="rounded-xl bg-[var(--bg-control)] px-4 text-xs font-medium text-white hover:bg-[var(--bg-control-hover)]"
-                      >
-                        Browse
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                      JVM Max Heap (MB)
-                    </label>
-                    <select
-                      value={draft.jvmMaxHeapMb}
-                      onChange={(e) =>
-                        setDraft((p) => ({
-                          ...p,
-                          jvmMaxHeapMb: Number(e.target.value),
-                        }))
-                      }
-                      className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
-                    >
-                      {HEAP_SIZES.map((mb) => (
-                        <option key={mb} value={mb} className="bg-[var(--bg-stage)] text-[var(--text-primary)]">
-                          {mb} MB
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                <div>
+                  <h2 className="text-base font-bold text-white">System &amp; Extension Engine</h2>
+                  <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                    CloudStream Desktop bundles its own self-contained extension engine, so no external Java or runtime setup is required.
+                  </p>
                 </div>
 
-                {/* Sidecar Live Status */}
+                {/* Built-in Engine Status */}
                 <div className="rounded-2xl bg-[var(--bg-stage)] p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
@@ -1616,13 +1573,12 @@ export function SettingsPage() {
                           }`}
                         />
                         <span className="text-sm font-semibold text-white">
-                          Sidecar {runtimeStatus?.running ? 'Running' : 'Offline'}
+                          Built-in Extension Engine · {runtimeStatus?.running ? 'Ready' : 'Offline'}
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                        Java {runtimeStatus?.javaVersion ?? 'Unknown'} ·{' '}
-                        {runtimeStatus?.loadedPlugins ?? 0} plugins ·{' '}
-                        {runtimeStatus?.providerCount ?? 0} providers
+                        {runtimeStatus?.loadedPlugins ?? 0} plugins loaded ·{' '}
+                        {runtimeStatus?.providerCount ?? 0} active providers
                       </p>
                     </div>
 
@@ -1637,7 +1593,7 @@ export function SettingsPage() {
                       ) : (
                         <RotateCcw className="h-3.5 w-3.5" />
                       )}
-                      Restart Runtime
+                      Restart Engine
                     </button>
                   </div>
 
@@ -1650,10 +1606,10 @@ export function SettingsPage() {
                 <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-[var(--bg-stage)] p-4">
                   <div>
                     <p className="text-sm font-semibold text-white">
-                      Register <code className="text-[var(--accent-brand)]">cloudstreamrepo://</code> Protocol Handler
+                      Register <code className="text-[var(--accent-brand)]">cloudstreamrepo://</code> Links
                     </p>
                     <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                      Open repository links from browsers directly in CloudStream Desktop.
+                      Open repository links from browsers directly inside CloudStream Desktop.
                     </p>
                   </div>
 
@@ -1668,8 +1624,82 @@ export function SettingsPage() {
                     ) : (
                       <Link2 className="h-3.5 w-3.5" />
                     )}
-                    Register Protocol Handler
+                    Register Link Handler
                   </button>
+                </div>
+
+                {/* Collapsed Developer Overrides */}
+                <div className="rounded-2xl border border-white/[0.06] bg-[var(--bg-stage)]">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedEngine((v) => !v)}
+                    className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-medium text-[var(--text-secondary)] hover:text-white"
+                  >
+                    <span>Developer Overrides</span>
+                    {showAdvancedEngine ? (
+                      <ChevronUp className="h-4 w-4" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4" />
+                    )}
+                  </button>
+
+                  {showAdvancedEngine && (
+                    <div className="space-y-4 border-t border-white/[0.06] p-4">
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Only needed if you want to override the bundled engine.
+                      </p>
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                            Custom Runtime Path
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={draft.javaPath ?? ''}
+                              onChange={(e) =>
+                                setDraft((p) => ({
+                                  ...p,
+                                  javaPath: e.target.value || null,
+                                }))
+                              }
+                              placeholder="Bundled (recommended)"
+                              className="h-10 flex-1 rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white placeholder:text-[var(--text-muted)] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleBrowsePath('javaPath', 'Select Java Binary')}
+                              className="rounded-xl bg-[var(--bg-control)] px-4 text-xs font-medium text-white hover:bg-[var(--bg-control-hover)]"
+                            >
+                              Browse
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                            Engine Memory Limit (MB)
+                          </label>
+                          <select
+                            value={draft.jvmMaxHeapMb}
+                            onChange={(e) =>
+                              setDraft((p) => ({
+                                ...p,
+                                jvmMaxHeapMb: Number(e.target.value),
+                              }))
+                            }
+                            className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
+                          >
+                            {HEAP_SIZES.map((mb) => (
+                              <option key={mb} value={mb} className="bg-[var(--bg-stage)] text-[var(--text-primary)]">
+                                {mb} MB
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </section>
             )}

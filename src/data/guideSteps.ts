@@ -1,145 +1,118 @@
 export interface GuideSection {
   id: string;
-  badge: string;
   title: string;
-  subtitle: string;
-  bullets: Array<{ heading: string; detail: string }>;
-  tip?: string;
+  summary: string;
+  items: Array<{ label: string; detail: string }>;
 }
 
 export const GUIDE_SECTIONS: GuideSection[] = [
   {
-    id: 'welcome',
-    badge: 'Step 1 of 5',
-    title: 'Welcome to CloudStream Desktop',
-    subtitle:
-      'Everything you need to stream movies, series, anime, Asian dramas, and cartoons on Windows & Linux is already bundled inside the app.',
-    bullets: [
+    id: 'start',
+    title: 'Getting Started',
+    summary:
+      'Everything needed to browse and stream comes bundled inside CloudStream Desktop.',
+    items: [
       {
-        heading: 'Zero Manual Setup',
+        label: 'No extra installs',
         detail:
-          'CloudStream Desktop bundles its own self-contained Java 21 runtime, Rust HLS/Range proxy, and built-in theater video player — no external player or Java install is required.',
+          'Streaming, extension loading, and subtitle decoding are built in. You can optionally choose mpv or VLC in Settings > Player.',
       },
       {
-        heading: 'Built-In Theater Player & External Handoff',
+        label: 'Home & recommendations',
         detail:
-          'Streams play inside the app using hls.js with volume memory, subtitle styling, 10s cursor-idle HUD, and one-click mpv/VLC handoff whenever you prefer.',
+          'Switch active providers in the top bar. Home remembers your last selected provider and surfaces picks from your watch history.',
       },
       {
-        heading: 'CloudStream Extension Compatibility',
+        label: 'Favorites & progress',
         detail:
-          'Runs real CloudStream .cs3 plugins, repo.json manifests, and cloudstreamrepo:// deep links natively across your desktop.',
+          'Use the heart button on any poster or details page to save titles. Continue Watching stays synced across sessions.',
       },
     ],
-    tip: 'Your library, favorites, watch history, and settings stay safely inside your local app data folder across app updates.',
   },
   {
     id: 'extensions',
-    badge: 'Step 2 of 5',
-    title: 'Installing Repositories & Extensions',
-    subtitle:
-      'Content providers come from repositories and .cs3 plugins. On first launch, the community Raghav repo is already pre-added for you.',
-    bullets: [
+    title: 'Extensions',
+    summary:
+      'Providers come from community repositories and .cs3 plugins.',
+    items: [
       {
-        heading: '1. Open Extensions in the Sidebar',
+        label: 'Install a plugin',
         detail:
-          'Click any repository in Suggested Repositories (or paste a cloudstreamrepo:// / https:// repo URL) to preview and add its extension catalog.',
+          'Open Extensions, pick a plugin from a repository or Suggested Repositories, and click Install. Home updates immediately without restarting.',
       },
       {
-        heading: '2. Click Install — Loads Immediately',
+        label: 'Open cloudstreamrepo:// links',
         detail:
-          'Newly installed or local .cs3 plugins load live into the runtime without restarting and automatically refresh your Home feed.',
+          'Register link handling in Settings > System so browser repository links open straight inside CloudStream Desktop.',
       },
       {
-        heading: '3. Switch Active Provider Anytime',
+        label: 'Custom mirrors & settings',
         detail:
-          'Use the provider dropdown in the top bar (top-left beside Search) to switch sources or search across all installed providers at once (Ctrl+K).',
+          'Click the gear icon on any installed plugin to override its domain URL or edit plugin preferences.',
       },
     ],
-    tip: 'If a provider plugin has custom mirror URLs or preferences, click the gear icon beside it under Installed Extensions.',
   },
   {
     id: 'isp-bypass',
-    badge: 'Step 3 of 5',
-    title: 'Bypassing ISP Blocks (DNS over HTTPS & Mirrors)',
-    subtitle:
-      'Many ISPs block streaming domains at the DNS level, causing empty feeds or connection timeouts. CloudStream Desktop includes 3 built-in ways around blocks.',
-    bullets: [
+    title: 'ISP Bypass & DNS',
+    summary:
+      'When an ISP blocks a provider domain, encrypted DNS or a mirror domain resolves the feed.',
+    items: [
       {
-        heading: 'Method A: Encrypted DNS over HTTPS (Recommended)',
+        label: 'DNS over HTTPS (DoH)',
         detail:
-          'Enable Cloudflare (1.1.1.1) or AdGuard DNS in Settings → Network & DNS (or via the quick-enable button below). Both the Rust proxy and JVM runtime route DNS queries over HTTPS automatically.',
+          'Choose Cloudflare (1.1.1.1) or AdGuard DNS on the right to encrypt DNS lookups for both extension scraping and video playback.',
       },
       {
-        heading: 'Method B: Per-Extension Custom Mirror Domain',
+        label: 'Extension domain override',
         detail:
-          'Open Extensions → click the Gear icon next to an installed plugin → update its mainUrl to an active mirror domain and hit Save & Apply.',
+          'If a site moved mirrors, open Extensions, click the gear icon next to the plugin, and enter the active domain URL.',
       },
       {
-        heading: 'Method C: HTTP / SOCKS5 Proxy & User-Agent',
+        label: 'HTTP proxy',
         detail:
-          'If you run a local VPN/proxy (e.g. WARP, Tor, or HTTP proxy at http://127.0.0.1:7890), enter it in Settings → Network & DNS so all scraping and video segments tunnel through it.',
+          'Enter a local HTTP proxy or VPN tunnel address in Settings > Network & DNS to route all traffic through it.',
       },
     ],
-    tip: 'After changing DNS or Proxy settings, the extension runtime restarts cleanly in the background — just refresh Home.',
   },
   {
     id: 'watch-together',
-    badge: 'Step 4 of 5',
-    title: 'Watch Together & Wireless Casting',
-    subtitle:
-      'Watch movies or episodes synchronized frame-for-frame with friends, or beam any stream to a Smart TV or mobile player on the same Wi-Fi.',
-    bullets: [
+    title: 'Watch Together & Cast',
+    summary:
+      'Watch in sync with friends or send playback to another device on the same network.',
+    items: [
       {
-        heading: 'Internet P2P Watch Party (Short Room Code)',
+        label: 'Internet P2P code',
         detail:
-          'Go to Watch Together → Start Watch Party (Internet P2P) and share the CS-XXXXXX room code. Friends paste that code to join playback, live chat, and emoji reactions.',
+          'Open Watch Together, start an Internet P2P room, and share the CS-XXXXXX code. Guests join playback, chat, and reactions in sync.',
       },
       {
-        heading: 'Local Wi-Fi / LAN WebSocket Party',
+        label: 'Local Wi-Fi room',
         detail:
-          'Pick Same Wi-Fi / LAN to host a direct Rust WebSocket room with near-zero latency and no external signaling servers required once joined.',
+          'Pick Same Wi-Fi / LAN to host a direct WebSocket room on your local network with no external relay.',
       },
       {
-        heading: 'Cast To Any Device on Wi-Fi',
+        label: 'Cast To device',
         detail:
-          'On any movie or series Details page, click Cast To to generate a LAN stream URL (with headers/Referer proxied automatically) for Smart TVs, Chromecast apps, or VLC Mobile.',
+          'Click Cast To on any movie or episode page to generate a LAN stream link for Smart TVs, Chromecast apps, or VLC Mobile.',
       },
     ],
   },
   {
     id: 'shortcuts',
-    badge: 'Step 5 of 5',
-    title: 'Shortcuts, Subtitles & Backups',
-    subtitle:
-      'Master keyboard controls, custom subtitle styling, and portable backups to get the fastest desktop experience.',
-    bullets: [
-      {
-        heading: 'Player & Navigation Shortcuts',
-        detail:
-          'Space = Play/Pause · ←/→ = Seek · ↑/↓ or Mouse Wheel = Volume · M = Mute · F = Fullscreen · Esc = Exit/Close · Ctrl+K = Search · Alt+← = Back.',
-      },
-      {
-        heading: 'Custom Subtitle Appearance & Sync',
-        detail:
-          'Adjust font size, family, text color, background opacity, edge shadows, and millisecond delay in Settings → Subtitles or inside the Player HUD.',
-      },
-      {
-        heading: 'One-File JSON Backups',
-        detail:
-          'Open Settings → Backup & Reset to export or restore your repositories, favorites, watch history, and preferences anytime.',
-      },
-    ],
+    title: 'Shortcuts',
+    summary: 'Keyboard and mouse shortcuts inside the player and app.',
+    items: [],
   },
 ];
 
 export const KEYBOARD_SHORTCUTS = [
-  { keys: 'Space', action: 'Play / Pause video' },
-  { keys: '← / →', action: 'Rewind / Forward by seek step (10s default)' },
-  { keys: '↑ / ↓ / Scroll', action: 'Adjust & remember volume' },
-  { keys: 'M', action: 'Mute / Unmute audio' },
-  { keys: 'F / Double-Click', action: 'Toggle fullscreen theater mode' },
-  { keys: 'Esc', action: 'Close player drawer / exit fullscreen / Go back' },
-  { keys: 'Ctrl + K', action: 'Jump to global Search bar' },
-  { keys: 'Alt + ← / Mouse Back', action: 'Navigate back to previous screen' },
+  { keys: 'Space', action: 'Play or pause' },
+  { keys: 'Left / Right', action: 'Seek backward or forward' },
+  { keys: 'Up / Down / Scroll', action: 'Adjust volume (saved automatically)' },
+  { keys: 'M', action: 'Mute or unmute' },
+  { keys: 'F / Double-click', action: 'Toggle fullscreen' },
+  { keys: 'Esc', action: 'Close menu, exit fullscreen, or go back' },
+  { keys: 'Ctrl + K', action: 'Focus global search' },
+  { keys: 'Alt + Left / Mouse Back', action: 'Navigate back' },
 ];

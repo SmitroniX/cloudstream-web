@@ -2,6 +2,13 @@
 
 All notable changes to **CloudStream Desktop** are documented in this file.
 
+## [0.2.1] - 2026-12-16
+
+### Fixes & UI Polish
+- **Fixed GitHub Actions Release Pipeline:** Fixed stdin EOF drain race in `cs3-runtime` (`Main.kt`) so piped JSON-RPC commands flush all in-flight responses cleanly before process exit during Windows and Linux CI smoke tests, and fixed changelog tag extraction in `.github/workflows/release.yml`.
+- **Cleaner System Settings & Extension Engine UX:** Replaced developer-facing JVM terminology in **Settings → System** and **Extensions** with plain-language status while keeping custom overrides tucked behind a collapsed **Developer Overrides** toggle.
+- **Minimal Setup Guide & Guide Page:** Redesigned **Quick Setup** and **Guide & Help** with a quiet neutral two-column layout, 3-step live appearance & DNS configurator, and concise reference notes.
+
 ## [0.2.0] - 2026-12-16
 
 ### Critical Runtime & Installer Fixes

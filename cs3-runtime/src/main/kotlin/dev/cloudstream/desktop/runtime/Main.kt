@@ -112,6 +112,13 @@ fun main(args: Array<String>) {
             inFlight.add(job)
             job.invokeOnCompletion { inFlight.remove(job) }
         }
+
+        val remaining = synchronized(inFlight) { inFlight.toList() }
+        if (remaining.isNotEmpty()) {
+            kotlinx.coroutines.runBlocking {
+                remaining.forEach { it.join() }
+            }
+        }
     } finally {
         scope.cancel()
         loader.unloadAll()

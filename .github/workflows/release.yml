@@ -239,8 +239,8 @@ jobs:
       - name: Extract release changelog section
         id: changelog
         run: |
-          TAG="${{ steps.tag.outputs.tag }}"
-          VER="${TAG#v}"
+          export TAG="${{ steps.tag.outputs.tag }}"
+          export VER="${TAG#v}"
           node -e '
             const fs = require("fs");
             const tag = process.env.TAG;
@@ -257,9 +257,6 @@ jobs:
             }
             fs.writeFileSync("release-notes.md", body + "\n");
           '
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
-          VER: ${{ steps.tag.outputs.tag }}
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
