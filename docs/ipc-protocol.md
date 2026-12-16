@@ -368,7 +368,8 @@ Error Response (1 line JSON + `\n`):
   "downloadFormat": "mp4",
 
   "javaPath": null,
-  "jvmMaxHeapMb": 512
+  "jvmMaxHeapMb": 512,
+  "hasCompletedOnboarding": false
 }
 ```
 Enum values:
@@ -425,6 +426,16 @@ Enum values:
 }
 ```
 
+### `WatchTogetherHostInfo`
+```json
+{
+  "roomCode": "CS-ABC123",
+  "lanWsUrl": "ws://192.168.1.10:54321/ws/watch-together/CS-ABC123",
+  "localWsUrl": "ws://127.0.0.1:54321/ws/watch-together/CS-ABC123",
+  "port": 54321
+}
+```
+
 ### `BackupBundle`
 ```json
 {
@@ -469,6 +480,7 @@ Enum values:
 - `get_stream_links(api_name: String, data: String) -> LoadLinksResult`
 - `create_stream_session(url: String, referer: Option<String>, headers: Option<HashMap<String, String>>, link_type: Option<String>) -> String` (returns local `http://127.0.0.1:<port>/...` URL)
 - `get_cast_stream_url(url: String, referer: Option<String>, headers: Option<HashMap<String, String>>, link_type: Option<String>) -> String` (returns LAN `http://<lan-ip>:<cast-port>/...` URL for Smart TVs / mobile players)
+- `start_watch_together_host(room_code: Option<String>) -> WatchTogetherHostInfo` (ensures LAN WebSocket hub is listening at `/ws/watch-together/<room_code>`)
 - `create_subtitle_url(url: String, headers: Option<HashMap<String, String>>) -> String` (returns local `http://127.0.0.1:<port>/subtitle/<id>` WebVTT URL)
 - `create_image_proxy_url(url: String, referer: Option<String>) -> String` (returns local `http://127.0.0.1:<port>/image?...` URL)
 - `detect_external_players() -> Vec<DetectedPlayer { id: String, name: String, path: String }>`

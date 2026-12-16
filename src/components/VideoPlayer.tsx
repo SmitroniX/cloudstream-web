@@ -3,7 +3,9 @@ import Hls from 'hls.js';
 import {
   ArrowLeft,
   Captions,
+  Check,
   ChevronRight,
+  Copy,
   ExternalLink,
   FastForward,
   Gauge,
@@ -16,12 +18,15 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Send,
   SkipForward,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import * as api from '../api/tauri';
 import { useApp, type PlaybackSession } from '../context/AppContext';
+import { useWatchTogether } from '../context/WatchTogetherContext';
 import type { ResizeMode } from '../types/cloudstream';
 import { extractErrorMessage, formatDuration, qualityLabel } from '../utils/format';
 import { isPlayableStreamLink, pickBestStreamIndex } from '../utils/stream';
@@ -81,6 +86,7 @@ export function VideoPlayer({
   onSessionChange,
 }: VideoPlayerProps) {
   const { settings, notify } = useApp();
+  const wt = useWatchTogether();
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -116,9 +122,12 @@ export function VideoPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [activeDrawer, setActiveDrawer] = useState<
-    'sources' | 'subtitles' | 'speed' | null
+    'sources' | 'subtitles' | 'speed' | 'party' | null
   >(null);
+  const [partyChatDraft, setPartyChatDraft] = useState('');
+  const [copiedPartyCode, setCopiedPartyCode] = useState(false);
   const [nextEpBusy, setNextEpBusy] = useState(false);
+  const suppressBroadcastUntilRef = useRef(0);
 
   const seekStep = Math.max(1, settings.seekStepSecs || 10);
   const skipIntroSecs = Math.max(0, settings.skipIntroSecs || 0);
@@ -662,10 +671,92 @@ export function VideoPlayer({
       currentTimeRef.current = next;
       setCurrentTime(next);
       updateSubtitleOverlay(next);
+      if (
+        wt.connected &&
+        (wt.isHost || wt.allowGuestControl) &&
+        performance.now() > suppressBroadcastUntilRef.current
+      ) {
+        wt.broadcastSync({
+          action: 'seek',
+          playing: !video.paused,
+          positionSecs: next,
+          playbackRate: video.playbackRate || 1,
+        });
+      }
       revealHud();
     },
-    [revealHud, updateSubtitleOverlay],
+    [revealHud, updateSubtitleOverlay, wt],
   );
+
+  // Sync current session metadata with Watch Together party
+  useEffect(() => {
+    if (!wt.connected || (!wt.isHost && !wt.allowGuestControl)) return;
+    wt.broadcastMedia({
+      apiName: session.apiName,
+      mediaUrl: session.mediaUrl,
+      title: session.title,
+      posterUrl: session.posterUrl ?? null,
+      episodeData: session.episodeData,
+      episodeName: session.episodeName ?? null,
+      season: session.season ?? null,
+      episode: session.episode ?? null,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    wt.connected,
+    wt.isHost,
+    wt.allowGuestControl,
+    session.apiName,
+    session.mediaUrl,
+    session.episodeData,
+  ]);
+
+  // Apply incoming Watch Together sync events
+  useEffect(() => {
+    const evt = wt.remoteSyncEvent;
+    const video = videoRef.current;
+    if (!evt || !video) return;
+
+    suppressBroadcastUntilRef.current = performance.now() + 900;
+    const elapsed = evt.playing
+      ? Math.max(0, (Date.now() - evt.sentAtMs) / 1000)
+      : 0;
+    const targetTime = Math.max(0, evt.positionSecs + elapsed);
+
+    if (evt.action === 'seek' || Math.abs(video.currentTime - targetTime) > 1.5) {
+      video.currentTime = targetTime;
+      currentTimeRef.current = targetTime;
+      setCurrentTime(targetTime);
+    }
+
+    if (Math.abs(video.playbackRate - evt.playbackRate) > 0.01) {
+      video.playbackRate = evt.playbackRate;
+      playbackRateRef.current = evt.playbackRate;
+      setPlaybackRate(evt.playbackRate);
+    }
+
+    if (evt.playing && video.paused) {
+      video.play().catch(() => {});
+    } else if (!evt.playing && !video.paused) {
+      video.pause();
+    }
+  }, [wt.remoteSyncEvent]);
+
+  // Heartbeat sync every 4s while playing
+  useEffect(() => {
+    if (!wt.connected || (!wt.isHost && !wt.allowGuestControl) || !playing) return;
+    const id = window.setInterval(() => {
+      const video = videoRef.current;
+      if (!video || video.paused) return;
+      wt.broadcastSync({
+        action: 'heartbeat',
+        playing: true,
+        positionSecs: video.currentTime,
+        playbackRate: video.playbackRate || 1,
+      });
+    }, 4000);
+    return () => window.clearInterval(id);
+  }, [playing, wt]);
 
   const toggleMute = useCallback(() => {
     if (mutedRef.current && volumeRef.current === 0) {
@@ -921,10 +1012,36 @@ export function VideoPlayer({
           ref={videoRef}
           crossOrigin="anonymous"
           playsInline
-          onPlay={() => setPlaying(true)}
-          onPause={() => {
+          onPlay={(e) => {
+            setPlaying(true);
+            if (
+              wt.connected &&
+              (wt.isHost || wt.allowGuestControl) &&
+              performance.now() > suppressBroadcastUntilRef.current
+            ) {
+              wt.broadcastSync({
+                action: 'play',
+                playing: true,
+                positionSecs: e.currentTarget.currentTime,
+                playbackRate: e.currentTarget.playbackRate || 1,
+              });
+            }
+          }}
+          onPause={(e) => {
             setPlaying(false);
             persistProgress();
+            if (
+              wt.connected &&
+              (wt.isHost || wt.allowGuestControl) &&
+              performance.now() > suppressBroadcastUntilRef.current
+            ) {
+              wt.broadcastSync({
+                action: 'pause',
+                playing: false,
+                positionSecs: e.currentTarget.currentTime,
+                playbackRate: e.currentTarget.playbackRate || 1,
+              });
+            }
           }}
           onEnded={(e) => {
             const dur = e.currentTarget.duration;
@@ -1004,6 +1121,20 @@ export function VideoPlayer({
               >
                 {line}
               </span>
+            ))}
+          </div>
+        )}
+
+        {wt.connected && wt.recentReactions.length > 0 && (
+          <div className="pointer-events-none absolute right-6 bottom-28 z-20 flex flex-col items-end gap-1.5">
+            {wt.recentReactions.slice(-5).map((rxn) => (
+              <div
+                key={rxn.id}
+                className="inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1 text-xs text-white shadow-lg backdrop-blur-md"
+              >
+                <span className="text-base">{rxn.emoji}</span>
+                <span className="font-medium text-slate-200">{rxn.senderName}</span>
+              </div>
             ))}
           </div>
         )}
@@ -1095,6 +1226,23 @@ export function VideoPlayer({
         </div>
 
         <div className="flex items-center gap-2">
+          {wt.connected && (
+            <button
+              type="button"
+              onClick={() =>
+                setActiveDrawer((d) => (d === 'party' ? null : 'party'))
+              }
+              className={`inline-flex transform-gpu items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold ${
+                activeDrawer === 'party'
+                  ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                  : 'border-emerald-500/40 bg-black/75 text-emerald-300 hover:bg-emerald-500/20'
+              }`}
+            >
+              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+              <Users className="h-3.5 w-3.5" />
+              Party · {wt.participants.length}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleOpenExternal}
@@ -1153,6 +1301,18 @@ export function VideoPlayer({
                 currentTimeRef.current = next;
                 setCurrentTime(next);
                 updateSubtitleOverlay(next);
+                if (
+                  wt.connected &&
+                  (wt.isHost || wt.allowGuestControl) &&
+                  performance.now() > suppressBroadcastUntilRef.current
+                ) {
+                  wt.broadcastSync({
+                    action: 'seek',
+                    playing: !(videoRef.current?.paused ?? true),
+                    positionSecs: next,
+                    playbackRate: playbackRateRef.current,
+                  });
+                }
                 revealHud();
               }}
               className="relative z-10 h-4 w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#F5B82E] [&::-webkit-slider-thumb]:shadow [&::-webkit-slider-thumb]:transition-transform hover:[&::-webkit-slider-thumb]:scale-125"
@@ -1324,6 +1484,18 @@ export function VideoPlayer({
                       playbackRateRef.current = spd;
                       setPlaybackRate(spd);
                       if (videoRef.current) videoRef.current.playbackRate = spd;
+                      if (
+                        wt.connected &&
+                        (wt.isHost || wt.allowGuestControl) &&
+                        performance.now() > suppressBroadcastUntilRef.current
+                      ) {
+                        wt.broadcastSync({
+                          action: 'rate',
+                          playing: !(videoRef.current?.paused ?? true),
+                          positionSecs: currentTimeRef.current,
+                          playbackRate: spd,
+                        });
+                      }
                       setActiveDrawer(null);
                     }}
                     className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs ${
@@ -1424,6 +1596,98 @@ export function VideoPlayer({
                     </span>
                   </button>
                 ))}
+              </div>
+            )}
+
+            {activeDrawer === 'party' && wt.connected && (
+              <div
+                onKeyDown={(e) => e.stopPropagation()}
+                className="absolute right-0 bottom-12 flex max-h-96 w-80 transform-gpu flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#12151C]/95 p-3 shadow-2xl"
+              >
+                <div className="mb-2 flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-bold text-white">
+                      Watch Party ({wt.participants.length})
+                    </p>
+                    <p className="truncate font-mono text-[10px] text-emerald-300">
+                      {wt.roomCode}
+                      {wt.rttMs != null ? ` · ${wt.rttMs}ms` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!wt.inviteString) return;
+                      try {
+                        await navigator.clipboard.writeText(wt.inviteString);
+                        setCopiedPartyCode(true);
+                        notify('Invite copied', 'success');
+                        window.setTimeout(() => setCopiedPartyCode(false), 1500);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] font-medium text-white hover:bg-white/20"
+                  >
+                    {copiedPartyCode ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    {copiedPartyCode ? 'Copied' : 'Invite'}
+                  </button>
+                </div>
+
+                <div className="mb-2 flex items-center justify-between gap-1">
+                  {['🔥', '😂', '😱', '❤️', '👏'].map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => wt.sendReaction(em)}
+                      className="rounded-lg bg-white/[0.06] px-2 py-1 text-sm hover:bg-white/15"
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="mb-2 flex-1 space-y-1.5 overflow-y-auto rounded-xl bg-black/40 p-2 text-[11px]">
+                  {wt.chatMessages.length === 0 ? (
+                    <p className="py-4 text-center text-slate-500">No messages yet</p>
+                  ) : (
+                    wt.chatMessages.slice(-25).map((m) => (
+                      <div key={m.id} className={m.system ? 'italic text-slate-400' : ''}>
+                        {!m.system && (
+                          <span className="mr-1 font-semibold text-[#F5B82E]">
+                            {m.senderName}:
+                          </span>
+                        )}
+                        <span className="text-slate-100">{m.text}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!partyChatDraft.trim()) return;
+                    wt.sendChat(partyChatDraft);
+                    setPartyChatDraft('');
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    value={partyChatDraft}
+                    onChange={(e) => setPartyChatDraft(e.target.value)}
+                    placeholder="Chat in party..."
+                    className="h-8 min-w-0 flex-1 rounded-full bg-white/10 px-3 text-xs text-white placeholder:text-slate-400 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!partyChatDraft.trim()}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent-brand)] text-[#14171C] disabled:opacity-40"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                  </button>
+                </form>
               </div>
             )}
           </div>

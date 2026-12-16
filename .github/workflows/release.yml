@@ -99,6 +99,13 @@ jobs:
           cp cs3-runtime/build/libs/cs3-runtime-all.jar target/runtime-stage/cs3-runtime-all.jar
           (cd target/runtime-stage && zip -qr -9 ../../src-tauri/embedded-runtime.zip .)
 
+      - name: Smoke-test staged runtime (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          RESP=$(echo '{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}' | target/runtime-stage/jre/bin/java -Xmx256m -jar target/runtime-stage/cs3-runtime-all.jar --data-dir /tmp/cs-smoke --cache-dir /tmp/cs-smoke)
+          echo "$RESP"
+          echo "$RESP" | grep -q '"ok":true'
+
       - name: Stage minimized JRE and create embedded-runtime.zip (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -120,6 +127,31 @@ jobs:
             [System.IO.Compression.CompressionLevel]::Optimal,
             $false
           )
+
+      - name: Smoke-test staged runtime (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = (Resolve-Path target/runtime-stage/jre/bin/java.exe).Path
+          $jar = (Resolve-Path target/runtime-stage/cs3-runtime-all.jar).Path
+          $psi.Arguments = "-Xmx256m -jar `"$jar`" --data-dir `"$env:RUNNER_TEMP`" --cache-dir `"$env:RUNNER_TEMP`""
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.UseShellExecute = $false
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}')
+          $p.StandardInput.Flush()
+          $p.StandardInput.Close()
+          $p.WaitForExit(15000) | Out-Null
+          $out = $p.StandardOutput.ReadToEnd()
+          $err = $p.StandardError.ReadToEnd()
+          Write-Host "STDOUT: $out"
+          Write-Host "STDERR: $err"
+          if ($p.ExitCode -ne 0 -or $out -notmatch '"ok":true') {
+            throw "Windows runtime smoke test failed (exit=$($p.ExitCode))"
+          }
 
       - name: Install frontend dependencies and build UI
         run: |
@@ -204,6 +236,31 @@ jobs:
           find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Extract release changelog section
+        id: changelog
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          VER="${TAG#v}"
+          node -e '
+            const fs = require("fs");
+            const tag = process.env.TAG;
+            const ver = process.env.VER;
+            let body = "";
+            if (fs.existsSync("CHANGELOG.md")) {
+              const md = fs.readFileSync("CHANGELOG.md", "utf8");
+              const re = new RegExp(`## \\[(?:${ver}|${tag})\\][\\s\\S]*?(?=\\n## \\[|$)`);
+              const m = md.match(re);
+              if (m) body = m[0].trim();
+            }
+            if (!body) {
+              body = `Release ${tag} of CloudStream Desktop.`;
+            }
+            fs.writeFileSync("release-notes.md", body + "\n");
+          '
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VER: ${{ steps.tag.outputs.tag }}
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         env:
@@ -211,6 +268,7 @@ jobs:
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: CloudStream Desktop ${{ steps.tag.outputs.tag }}
+          body_path: release-notes.md
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: release-assets/*

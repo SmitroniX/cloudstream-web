@@ -405,3 +405,127 @@ async fn test_proxy_network_config_custom_user_agent() {
     let recorded = seen_ua.lock().unwrap().clone();
     assert_eq!(recorded, vec!["CustomAgent/1.0", "UpdatedAgent/2.0"]);
 }
+
+
+#[tokio::test]
+async fn test_watch_together_room_sync_and_chat() {
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{json, Value};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+    let proxy = ProxyServer::start().await.unwrap();
+    let host_info = proxy
+        .start_watch_together_host(Some("CS-TEST01".into()))
+        .await
+        .unwrap();
+    assert_eq!(host_info.room_code, "CS-TEST01");
+    assert!(host_info.local_ws_url.ends_with("/ws/watch-together/CS-TEST01"));
+
+    let (mut host_ws, _) = connect_async(&host_info.local_ws_url).await.unwrap();
+    host_ws
+        .send(Message::Text(
+            json!({ "type": "hello", "clientId": "host-1", "name": "Alice" })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+    // Receive welcome message on host
+    let first = host_ws.next().await.unwrap().unwrap().into_text().unwrap();
+    let first_val: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(first_val["type"], "welcome");
+    assert_eq!(first_val["state"]["hostId"], "host-1");
+
+    // Connect guest
+    let (mut guest_ws, _) = connect_async(&host_info.local_ws_url).await.unwrap();
+    guest_ws
+        .send(Message::Text(
+            json!({ "type": "hello", "clientId": "guest-2", "name": "Bob" })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+    // Host broadcasts media + play sync + chat
+    host_ws
+        .send(Message::Text(
+            json!({
+                "type": "media",
+                "media": {
+                    "apiName": "TestProv",
+                    "mediaUrl": "https://example.test/m/1",
+                    "title": "Dune",
+                    "episodeData": "ep1"
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    host_ws
+        .send(Message::Text(
+            json!({
+                "type": "sync",
+                "action": "seek",
+                "playing": true,
+                "positionSecs": 42.5,
+                "playbackRate": 1.25,
+                "sentAtMs": 1700000000000_i64
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    host_ws
+        .send(Message::Text(
+            json!({ "type": "chat", "text": "Ready?" }).to_string().into(),
+        ))
+        .await
+        .unwrap();
+
+    // Collect messages on guest until we observe media, sync, and chat
+    let mut saw_media = false;
+    let mut saw_sync = false;
+    let mut saw_chat = false;
+    for _ in 0..20 {
+        if saw_media && saw_sync && saw_chat {
+            break;
+        }
+        let msg = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            guest_ws.next(),
+        )
+        .await
+        .expect("guest timeout")
+        .unwrap()
+        .unwrap()
+        .into_text()
+        .unwrap();
+        let val: Value = serde_json::from_str(&msg).unwrap();
+        match val["type"].as_str() {
+            Some("media") => {
+                assert_eq!(val["media"]["title"], "Dune");
+                saw_media = true;
+            }
+            Some("sync") => {
+                assert_eq!(val["action"], "seek");
+                assert_eq!(val["playing"], true);
+                assert_eq!(val["positionSecs"], 42.5);
+                saw_sync = true;
+            }
+            Some("chat") if val["senderId"] == "host-1" => {
+                assert_eq!(val["text"], "Ready?");
+                saw_chat = true;
+            }
+            _ => {}
+        }
+    }
+
+    assert!(saw_media && saw_sync && saw_chat);
+}

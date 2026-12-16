@@ -25,6 +25,7 @@ import { MediaCard } from '../components/MediaCard';
 import { ProxiedImage } from '../components/ProxiedImage';
 import { StreamExtractorModal } from '../components/StreamExtractorModal';
 import { useApp } from '../context/AppContext';
+import { useWatchTogether } from '../context/WatchTogetherContext';
 import type {
   DetectedPlayer,
   Episode,
@@ -57,12 +58,14 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
   const {
     closeMediaDetails,
     openMediaDetails,
+    setActiveTab,
     triggerGlobalSearch,
     library,
     refreshLibrary,
     watchHistory,
     notify,
   } = useApp();
+  const wt = useWatchTogether();
 
   const [details, setDetails] = useState<MediaDetails | null>(null);
   const [loading, setLoading] = useState(true);
@@ -567,6 +570,44 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                   >
                     <Cast className="h-4 w-4 text-[var(--accent-brand)]" />
                     Cast To
+                  </button>
+                )}
+
+                {/* Watch Together Button */}
+                {(movieData || details.episodes.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (wt.connected) {
+                        const targetData = movieData || details.episodes[0]?.data;
+                        const ep = details.episodes[0];
+                        if (targetData) {
+                          wt.broadcastMedia({
+                            apiName: details.apiName,
+                            mediaUrl: details.url,
+                            title: details.name,
+                            posterUrl: details.posterUrl ?? null,
+                            episodeData: targetData,
+                            episodeName: ep?.name ?? null,
+                            season: ep?.season ?? null,
+                            episode: ep?.episode ?? null,
+                          });
+                          notify(`Synced "${details.name}" to Watch Party`, 'success');
+                          return;
+                        }
+                      }
+                      closeMediaDetails();
+                      setActiveTab('watch_together');
+                    }}
+                    title={
+                      wt.connected
+                        ? 'Sync this title with your Watch Together party'
+                        : 'Open Watch Together to watch with friends'
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[var(--bg-control)] px-4 py-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-control-hover)]"
+                  >
+                    <Users className="h-4 w-4 text-emerald-400" />
+                    {wt.connected ? 'Sync to Party' : 'Watch Together'}
                   </button>
                 )}
 

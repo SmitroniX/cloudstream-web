@@ -1,8 +1,11 @@
 use crate::m3u8::{decode_url_b64, encode_url_b64, rewrite_m3u8};
 use crate::subtitle::to_webvtt;
+use crate::watch_together::{
+    generate_room_code, handle_watch_together_ws, WatchTogetherHostInfo, WatchTogetherHub,
+};
 use anyhow::{Context, Result};
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, State, WebSocketUpgrade};
 use axum::http::header::{
     ACCEPT_RANGES, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
     ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_EXPOSE_HEADERS, CACHE_CONTROL, CONTENT_LENGTH,
@@ -40,6 +43,7 @@ struct ProxyState {
     base_url: String,
     streams: Arc<DashMap<String, StreamSession>>,
     subtitles: Arc<DashMap<String, SubtitleSession>>,
+    watch_together: Arc<WatchTogetherHub>,
 }
 
 impl ProxyState {
@@ -98,6 +102,7 @@ impl ProxyServer {
             base_url,
             streams: Arc::new(DashMap::new()),
             subtitles: Arc::new(DashMap::new()),
+            watch_together: Arc::new(WatchTogetherHub::new()),
         };
 
         let app = build_proxy_router(state.clone());
@@ -182,6 +187,43 @@ impl ProxyServer {
         }
     }
 
+    /// Ensures the shared on-demand LAN (`0.0.0.0:0`) HTTP/WS server is running
+    /// and returns its bound port.
+    async fn ensure_lan_server(&self) -> Result<u16> {
+        let mut port_guard = self.cast_port.lock().await;
+        if let Some(existing) = *port_guard {
+            return Ok(existing);
+        }
+
+        let listener = tokio::net::TcpListener::bind("0.0.0.0:0")
+            .await
+            .context("Failed to bind LAN proxy server")?;
+        let port = listener.local_addr()?.port();
+        let lan_host = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+        let lan_state = ProxyState {
+            client: Arc::clone(&self.state.client),
+            base_url: format!("http://{lan_host}:{port}"),
+            streams: Arc::clone(&self.state.streams),
+            subtitles: Arc::clone(&self.state.subtitles),
+            watch_together: Arc::clone(&self.state.watch_together),
+        };
+        let app = build_proxy_router(lan_state);
+        let (tx, rx) = oneshot::channel::<()>();
+        if let Ok(mut guard) = self.cast_shutdown_tx.lock() {
+            *guard = Some(tx);
+        }
+        tokio::spawn(async move {
+            let server = axum::serve(listener, app).with_graceful_shutdown(async {
+                let _ = rx.await;
+            });
+            if let Err(err) = server.await {
+                tracing::error!("cs-proxy LAN server error: {err}");
+            }
+        });
+        *port_guard = Some(port);
+        Ok(port)
+    }
+
     /// Registers a stream and ensures an on-demand LAN (`0.0.0.0:0`) cast proxy is running
     /// so devices on the same network (Smart TVs, VLC mobile, Chromecast apps) can play it.
     pub async fn register_cast_stream(
@@ -191,36 +233,7 @@ impl ProxyServer {
         headers: HashMap<String, String>,
         link_type: Option<&str>,
     ) -> Result<String> {
-        let mut port_guard = self.cast_port.lock().await;
-        if port_guard.is_none() {
-            let listener = tokio::net::TcpListener::bind("0.0.0.0:0")
-                .await
-                .context("Failed to bind LAN cast proxy")?;
-            let port = listener.local_addr()?.port();
-            let lan_host = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
-            let cast_state = ProxyState {
-                client: Arc::clone(&self.state.client),
-                base_url: format!("http://{lan_host}:{port}"),
-                streams: Arc::clone(&self.state.streams),
-                subtitles: Arc::clone(&self.state.subtitles),
-            };
-            let app = build_proxy_router(cast_state);
-            let (tx, rx) = oneshot::channel::<()>();
-            if let Ok(mut guard) = self.cast_shutdown_tx.lock() {
-                *guard = Some(tx);
-            }
-            tokio::spawn(async move {
-                let server = axum::serve(listener, app).with_graceful_shutdown(async {
-                    let _ = rx.await;
-                });
-                if let Err(err) = server.await {
-                    tracing::error!("cs-proxy cast server error: {err}");
-                }
-            });
-            *port_guard = Some(port);
-        }
-
-        let port = port_guard.unwrap();
+        let port = self.ensure_lan_server().await?;
         let lan_host = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
         let session_id = Uuid::new_v4().to_string();
         let is_hls = link_type
@@ -243,6 +256,26 @@ impl ProxyServer {
         } else {
             Ok(format!("{base}/stream/{session_id}/direct"))
         }
+    }
+
+    /// Ensures the LAN proxy/WebSocket server is listening and returns connection URLs
+    /// for hosting a LAN Watch Together room.
+    pub async fn start_watch_together_host(
+        &self,
+        room_code: Option<String>,
+    ) -> Result<WatchTogetherHostInfo> {
+        let port = self.ensure_lan_server().await?;
+        let lan_host = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+        let code = room_code
+            .as_deref()
+            .map(WatchTogetherHub::normalize_code)
+            .unwrap_or_else(generate_room_code);
+        Ok(WatchTogetherHostInfo {
+            lan_ws_url: format!("ws://{lan_host}:{port}/ws/watch-together/{code}"),
+            local_ws_url: format!("ws://127.0.0.1:{port}/ws/watch-together/{code}"),
+            room_code: code,
+            port,
+        })
     }
 
     pub fn register_subtitle(&self, url: String, headers: HashMap<String, String>) -> String {
@@ -290,7 +323,16 @@ fn build_proxy_router(state: ProxyState) -> Router {
         .route("/stream/{session_id}/direct", any(handle_direct))
         .route("/subtitle/{sub_id}", get(handle_subtitle).options(handle_cors_preflight))
         .route("/image", get(handle_image).options(handle_cors_preflight))
+        .route("/ws/watch-together/{room_code}", get(ws_watch_together_handler))
         .with_state(state)
+}
+
+async fn ws_watch_together_handler(
+    ws: WebSocketUpgrade,
+    Path(room_code): Path<String>,
+    State(state): State<ProxyState>,
+) -> Response {
+    handle_watch_together_ws(ws, Arc::clone(&state.watch_together), room_code).await
 }
 
 fn detect_lan_ip() -> Option<String> {

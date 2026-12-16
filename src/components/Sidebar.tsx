@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Clapperboard,
   Download,
   Heart,
@@ -7,8 +8,10 @@ import {
   Puzzle,
   Search,
   Settings,
+  Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useWatchTogether } from '../context/WatchTogetherContext';
 import type { NavTab } from '../types/cloudstream';
 import { formatDuration } from '../utils/format';
 import { ProxiedImage } from './ProxiedImage';
@@ -23,6 +26,7 @@ const PRIMARY_NAV: NavItem[] = [
   { id: 'home', label: 'Home', icon: Home },
   { id: 'library', label: 'Favorites', icon: Heart },
   { id: 'search', label: 'Search', icon: Search },
+  { id: 'watch_together', label: 'Watch Together', icon: Users },
   { id: 'extensions', label: 'Extensions', icon: Puzzle },
   { id: 'downloads', label: 'Downloads', icon: Download },
 ];
@@ -37,6 +41,7 @@ export function Sidebar() {
     watchHistory,
     openResumeModal,
   } = useApp();
+  const { connected: partyConnected, participants } = useWatchTogether();
 
   if (sidebarMode === 'hidden') return null;
   const compact = sidebarMode === 'compact';
@@ -112,12 +117,42 @@ export function Sidebar() {
                     : 'text-[var(--text-secondary)] group-hover:text-white'
                 }`}
               />
-              {!compact && <span className="truncate">{label}</span>}
+              {!compact && <span className="flex-1 truncate">{label}</span>}
+              {!compact && id === 'watch_together' && partyConnected && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  {participants.length}
+                </span>
+              )}
             </button>
           );
         })}
 
         <div className="my-3 border-t border-white/[0.06]" />
+
+        <button
+          type="button"
+          onClick={() => handleNav('guide')}
+          title="Guide & ISP Bypass"
+          className={`group flex items-center rounded-xl transition-all ${
+            compact
+              ? 'justify-center p-3'
+              : 'gap-3.5 px-3 py-2.5 text-[14px]'
+          } ${
+            activeTab === 'guide' && !selectedMedia
+              ? 'bg-white/[0.08] font-semibold text-white'
+              : 'font-medium text-[var(--text-secondary)] hover:bg-white/[0.04] hover:text-white'
+          }`}
+        >
+          <BookOpen
+            className={`h-[18px] w-[18px] shrink-0 ${
+              activeTab === 'guide' && !selectedMedia
+                ? 'text-white'
+                : 'text-[var(--text-secondary)] group-hover:text-white'
+            }`}
+          />
+          {!compact && <span className="truncate">Guide &amp; Help</span>}
+        </button>
 
         <button
           type="button"

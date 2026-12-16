@@ -10,6 +10,7 @@ use cs_core::models::{
     WatchProgress,
 };
 use cs_core::repo::RepoManager;
+use cs_proxy::WatchTogetherHostInfo;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::task::JoinSet;
@@ -58,6 +59,10 @@ pub async fn restart_runtime(
 pub async fn get_runtime_logs(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     if let Some(bridge) = state.bridge.read().await.as_ref() {
         return Ok(bridge.get_logs().await);
+    }
+    let captured = state.last_runtime_logs.read().await.clone();
+    if !captured.is_empty() {
+        return Ok(captured);
     }
     if let Some(err) = state.last_runtime_error.read().await.as_ref() {
         return Ok(vec![format!("[runtime error] {err}")]);
@@ -451,6 +456,18 @@ pub async fn get_cast_stream_url(
             headers.unwrap_or_default(),
             link_type.as_deref(),
         )
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn start_watch_together_host(
+    state: State<'_, AppState>,
+    room_code: Option<String>,
+) -> Result<WatchTogetherHostInfo, String> {
+    state
+        .proxy
+        .start_watch_together_host(room_code)
         .await
         .map_err(err_str)
 }

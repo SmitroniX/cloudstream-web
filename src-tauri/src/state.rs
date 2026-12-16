@@ -2,11 +2,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use cs_bridge::{BridgeConfig, SidecarBridge};
+use cs_bridge::{discover_java, BridgeConfig, SidecarBridge};
 use cs_core::db::Database;
 use cs_core::downloads::DownloadManager;
 use cs_core::models::{AppSettings, InstalledPlugin, ProviderInfo, RepositoryConfig, RuntimeStatus};
-use cs_core::paths::AppPaths;
+use cs_core::paths::{normalize_fs_path, AppPaths};
 use cs_core::repo::{RepoManager, DEFAULT_RAGHAV_REPO_URL};
 use cs_proxy::ProxyServer;
 use serde::Serialize;
@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::runtime_extract::{self, ExtractedRuntime};
 
-const DEFAULT_HTTP_USER_AGENT: &str = "CloudStreamDesktop/0.1.0";
+const DEFAULT_HTTP_USER_AGENT: &str = "CloudStreamDesktop/0.2.0";
 
 /// Startup progress state exposed to the frontend via `get_runtime_boot_state`
 /// and `"runtime-status"` events.
@@ -40,7 +40,9 @@ pub struct AppState {
     pub downloads: Arc<DownloadManager>,
     pub bridge: RwLock<Option<Arc<SidecarBridge>>>,
     pub resolved_jar_path: RwLock<Option<PathBuf>>,
+    pub last_java_path: RwLock<Option<PathBuf>>,
     pub last_runtime_error: RwLock<Option<String>>,
+    pub last_runtime_logs: RwLock<Vec<String>>,
     pub mpv_ipc_task: Mutex<Option<JoinHandle<()>>>,
     pub pending_deep_link: std::sync::Mutex<Option<String>>,
     pub boot_state: std::sync::Mutex<RuntimeBootState>,
@@ -98,7 +100,9 @@ impl AppState {
             downloads,
             bridge: RwLock::new(None),
             resolved_jar_path: RwLock::new(jar_path),
+            last_java_path: RwLock::new(None),
             last_runtime_error: RwLock::new(None),
+            last_runtime_logs: RwLock::new(Vec::new()),
             mpv_ipc_task: Mutex::new(None),
             pending_deep_link: std::sync::Mutex::new(initial_deep_link),
             boot_state: std::sync::Mutex::new(RuntimeBootState {
@@ -188,7 +192,36 @@ impl AppState {
 
         self.set_boot_state("starting", "Starting extension runtime...", 85);
 
-        match self.start_bridge_only(Some(&self.app_handle)).await {
+        let mut start_attempt = self.start_bridge_only_with_mode(Some(&self.app_handle), true).await;
+        if start_attempt.is_err() {
+            // Self-heal once: if extracted runtime directory was partially/corruptedly staged, re-extract cleanly.
+            let had_extracted = {
+                let mut guard = self
+                    .extracted_runtime
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let prev = guard.take();
+                if let Some(ref ext) = prev {
+                    if let Some(target_dir) = ext.jar_path.parent() {
+                        let _ = std::fs::remove_file(target_dir.join(".ready"));
+                    }
+                }
+                prev.is_some()
+            };
+            if had_extracted && self.ensure_runtime_extracted().await.is_ok() {
+                warn!("Retrying JVM sidecar after re-extracting embedded runtime");
+                start_attempt = self.start_bridge_only_with_mode(Some(&self.app_handle), true).await;
+            }
+            // Fallback once to system-discovered Java if bundled JRE still fails
+            if start_attempt.is_err() {
+                warn!("Retrying JVM sidecar using system Java fallback");
+                if let Ok(bridge) = self.start_bridge_only_with_mode(Some(&self.app_handle), false).await {
+                    start_attempt = Ok(bridge);
+                }
+            }
+        }
+
+        match start_attempt {
             Ok(bridge) => {
                 self.set_boot_state("loading_plugins", "Loading installed extensions...", 92);
                 self.seed_default_repo_if_needed().await;
@@ -349,6 +382,14 @@ impl AppState {
         &self,
         app_handle: Option<&AppHandle>,
     ) -> anyhow::Result<Arc<SidecarBridge>> {
+        self.start_bridge_only_with_mode(app_handle, true).await
+    }
+
+    async fn start_bridge_only_with_mode(
+        &self,
+        app_handle: Option<&AppHandle>,
+        allow_bundled_java: bool,
+    ) -> anyhow::Result<Arc<SidecarBridge>> {
         // Shut down existing bridge cleanly if present.
         let existing = { self.bridge.write().await.take() };
         if let Some(old_bridge) = existing {
@@ -376,13 +417,23 @@ impl AppState {
                 "cs3-runtime-all.jar not found in bundled resources or dev build output"
                     .to_string();
             *self.last_runtime_error.write().await = Some(msg.clone());
+            *self.last_runtime_logs.write().await = vec![msg.clone()];
             anyhow::bail!(msg);
         };
 
         let settings = self.db.get_settings().unwrap_or_default();
         let mut config = BridgeConfig::from_settings(&settings);
-        config.bundled_java_path =
-            resolve_bundled_java_path(effective_handle, extracted.as_ref());
+        if allow_bundled_java {
+            config.bundled_java_path =
+                resolve_bundled_java_path(effective_handle, extracted.as_ref());
+        }
+
+        let discovered_java = discover_java(
+            config.java_path.as_deref(),
+            config.bundled_java_path.as_deref(),
+        )
+        .ok();
+        *self.last_java_path.write().await = discovered_java;
 
         match SidecarBridge::start_with_config(
             jar_path.clone(),
@@ -395,12 +446,15 @@ impl AppState {
             Ok(bridge) => {
                 let bridge = Arc::new(bridge);
                 *self.last_runtime_error.write().await = None;
+                *self.last_runtime_logs.write().await = Vec::new();
                 *self.bridge.write().await = Some(Arc::clone(&bridge));
                 Ok(bridge)
             }
             Err(err) => {
                 let msg = format!("{err:#}");
                 *self.last_runtime_error.write().await = Some(msg.clone());
+                *self.last_runtime_logs.write().await =
+                    msg.lines().map(|l| l.to_string()).collect();
                 Err(err)
             }
         }
@@ -489,11 +543,17 @@ impl AppState {
             .await
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned());
+        let java_path = self
+            .last_java_path
+            .read()
+            .await
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
         let last_error = self.last_runtime_error.read().await.clone();
 
         RuntimeStatus {
             running: false,
-            java_path: None,
+            java_path,
             java_version: None,
             jar_path,
             loaded_plugins: 0,
@@ -601,11 +661,7 @@ pub fn resolve_jar_path(
 ) -> Option<PathBuf> {
     if let Some(ext) = extracted {
         if ext.jar_path.is_file() {
-            return ext
-                .jar_path
-                .canonicalize()
-                .ok()
-                .or_else(|| Some(ext.jar_path.clone()));
+            return Some(normalize_fs_path(&ext.jar_path));
         }
     }
 
@@ -648,7 +704,7 @@ pub fn resolve_jar_path(
 
     for path in candidates {
         if path.is_file() {
-            return path.canonicalize().ok().or(Some(path));
+            return Some(normalize_fs_path(&path));
         }
     }
 
@@ -663,11 +719,7 @@ pub fn resolve_bundled_java_path(
 ) -> Option<PathBuf> {
     if let Some(ext) = extracted {
         if ext.java_path.is_file() {
-            return ext
-                .java_path
-                .canonicalize()
-                .ok()
-                .or_else(|| Some(ext.java_path.clone()));
+            return Some(normalize_fs_path(&ext.java_path));
         }
     }
 
@@ -698,7 +750,7 @@ pub fn resolve_bundled_java_path(
 
     for path in candidates {
         if path.is_file() {
-            return path.canonicalize().ok().or(Some(path));
+            return Some(normalize_fs_path(&path));
         }
     }
 

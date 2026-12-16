@@ -986,3 +986,25 @@ async fn test_preview_repo_and_fetch_suggested_repos_html_parsing() {
     assert!(preview_existing.already_installed);
     let _ = cs3_url;
 }
+
+
+#[test]
+fn test_strip_windows_verbatim_prefix() {
+    use cs_core::paths::strip_windows_verbatim_prefix;
+    use std::path::Path;
+
+    let normal = Path::new(r"D:\projects\cloudstream\jre\bin\java.exe");
+    assert_eq!(strip_windows_verbatim_prefix(normal), normal);
+
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Users\demo\jre\bin\java.exe")),
+            Path::new(r"C:\Users\demo\jre\bin\java.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\nas\share\app.jar")),
+            Path::new(r"\\nas\share\app.jar")
+        );
+    }
+}

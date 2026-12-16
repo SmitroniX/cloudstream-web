@@ -21,6 +21,7 @@ import {
   type StorageStats,
   type SuggestedRepo,
   type WatchProgress,
+  type WatchTogetherHostInfo,
 } from '../types/cloudstream';
 
 export function isTauriEnv(): boolean {
@@ -250,6 +251,17 @@ export async function getCastStreamUrl(
     referer: referer ?? null,
     headers: headers ?? null,
     linkType: linkType ?? null,
+  });
+}
+
+export async function startWatchTogetherHost(
+  roomCode?: string | null,
+): Promise<WatchTogetherHostInfo> {
+  if (!isTauriEnv()) {
+    throw new Error('LAN Watch Together hosting requires the desktop app runtime.');
+  }
+  return call<WatchTogetherHostInfo>('start_watch_together_host', {
+    roomCode: roomCode ?? null,
   });
 }
 

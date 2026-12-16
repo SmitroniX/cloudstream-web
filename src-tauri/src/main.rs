@@ -38,6 +38,12 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            if let (Some(window), Some(icon)) = (
+                app.get_webview_window("main"),
+                app.default_window_icon().cloned(),
+            ) {
+                let _ = window.set_icon(icon);
+            }
             let handle = app.handle().clone();
             let initial_deep_link = extract_deep_link_from_args();
             let state = tauri::async_runtime::block_on(AppState::initialize(
@@ -84,6 +90,7 @@ fn main() {
             commands::get_stream_links,
             commands::create_stream_session,
             commands::get_cast_stream_url,
+            commands::start_watch_together_host,
             commands::create_subtitle_url,
             commands::create_image_proxy_url,
             commands::detect_external_players,

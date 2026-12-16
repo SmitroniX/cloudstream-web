@@ -580,6 +580,10 @@ pub struct AppSettings {
     pub java_path: Option<String>,
     #[serde(default = "default_jvm_max_heap_mb")]
     pub jvm_max_heap_mb: u32,
+
+    // Onboarding
+    #[serde(default)]
+    pub has_completed_onboarding: bool,
 }
 
 impl Default for AppSettings {
@@ -640,6 +644,7 @@ impl Default for AppSettings {
 
             java_path: None,
             jvm_max_heap_mb: default_jvm_max_heap_mb(),
+            has_completed_onboarding: false,
         }
     }
 }

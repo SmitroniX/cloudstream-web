@@ -3,6 +3,7 @@ use cs_core::models::{
     AppSettings, HomePageResponse, LoadLinksResult, MediaDetails, PluginSettings, ProviderInfo,
     RuntimeStatus, SearchItem,
 };
+use cs_core::paths::{normalize_fs_path, strip_windows_verbatim_prefix};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -181,6 +182,10 @@ impl SidecarBridge {
         cache_dir: PathBuf,
         config: BridgeConfig,
     ) -> Result<Self> {
+        let jar_path = normalize_fs_path(&jar_path);
+        let data_dir = normalize_fs_path(&data_dir);
+        let cache_dir = normalize_fs_path(&cache_dir);
+
         if !jar_path.is_file() {
             return Err(anyhow!(
                 "cs3-runtime JAR does not exist: {}",
@@ -192,10 +197,10 @@ impl SidecarBridge {
         std::fs::create_dir_all(&cache_dir)
             .with_context(|| format!("Failed to create cache_dir {}", cache_dir.display()))?;
 
-        let resolved_java = discover_java(
+        let resolved_java = strip_windows_verbatim_prefix(&discover_java(
             config.java_path.as_deref(),
             config.bundled_java_path.as_deref(),
-        )?;
+        )?);
 
         let bridge = Self {
             jar_path,
@@ -215,7 +220,26 @@ impl SidecarBridge {
         };
 
         bridge.spawn_process().await?;
-        let ping_res = bridge.ping_once().await?;
+        let ping_res = match bridge.ping_once().await {
+            Ok(res) => res,
+            Err(err) => {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let logs = bridge.logs.lock().await;
+                let tail: Vec<String> = logs
+                    .iter()
+                    .rev()
+                    .take(8)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                if tail.is_empty() {
+                    return Err(err);
+                }
+                return Err(anyhow!("{err:#}\nSidecar output:\n{}", tail.join("\n")));
+            }
+        };
         *bridge.java_version.lock().await = Some(ping_res.java_version.clone());
         *bridge.cached_counts.lock().await = (ping_res.loaded_plugins, ping_res.providers);
 
@@ -276,11 +300,7 @@ impl SidecarBridge {
     }
 
     pub async fn load_plugin(&self, id: &str, path: &Path) -> Result<LoadPluginResult> {
-        let abs_path = path
-            .canonicalize()
-            .unwrap_or_else(|_| path.to_path_buf())
-            .to_string_lossy()
-            .into_owned();
+        let abs_path = normalize_fs_path(path).to_string_lossy().into_owned();
         let res: LoadPluginResult = self
             .call(
                 "loadPlugin",
@@ -518,21 +538,26 @@ impl SidecarBridge {
     }
 
     async fn spawn_process(&self) -> Result<()> {
-        let java_bin = discover_java(
-            self.config.java_path.as_deref(),
-            self.config.bundled_java_path.as_deref(),
-        )
-        .unwrap_or_else(|_| self.java_path.clone());
+        let java_bin = strip_windows_verbatim_prefix(
+            &discover_java(
+                self.config.java_path.as_deref(),
+                self.config.bundled_java_path.as_deref(),
+            )
+            .unwrap_or_else(|_| self.java_path.clone()),
+        );
+        let jar_path = normalize_fs_path(&self.jar_path);
+        let data_dir = normalize_fs_path(&self.data_dir);
+        let cache_dir = normalize_fs_path(&self.cache_dir);
 
         let heap_mb = self.config.jvm_max_heap_mb.max(128);
         let mut cmd = Command::new(&java_bin);
         cmd.arg(format!("-Xmx{heap_mb}m"))
             .arg("-jar")
-            .arg(&self.jar_path)
+            .arg(&jar_path)
             .arg("--data-dir")
-            .arg(&self.data_dir)
+            .arg(&data_dir)
             .arg("--cache-dir")
-            .arg(&self.cache_dir);
+            .arg(&cache_dir);
 
         let dns = self.config.dns_provider.trim();
         if !dns.is_empty() {
@@ -713,11 +738,7 @@ impl SidecarBridge {
                 );
                 continue;
             }
-            let abs = path
-                .canonicalize()
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned();
+            let abs = normalize_fs_path(&path).to_string_lossy().into_owned();
             if let Err(err) = self
                 .send_rpc_once("loadPlugin", json!({ "id": id, "path": abs }))
                 .await
@@ -782,7 +803,7 @@ fn resolve_java_candidate(path: &Path) -> Option<PathBuf> {
 pub fn discover_java(java_override: Option<&Path>, bundled_java: Option<&Path>) -> Result<PathBuf> {
     if let Some(custom) = java_override {
         if let Some(candidate) = resolve_java_candidate(custom) {
-            return Ok(candidate);
+            return Ok(strip_windows_verbatim_prefix(&candidate));
         }
         return Err(anyhow!(BridgeError::JavaNotFound(format!(
             "Configured javaPath does not exist: {}",
@@ -792,7 +813,7 @@ pub fn discover_java(java_override: Option<&Path>, bundled_java: Option<&Path>) 
 
     if let Some(bundled) = bundled_java {
         if let Some(candidate) = resolve_java_candidate(bundled) {
-            return Ok(candidate);
+            return Ok(strip_windows_verbatim_prefix(&candidate));
         }
     }
 
@@ -807,7 +828,7 @@ pub fn discover_java(java_override: Option<&Path>, bundled_java: Option<&Path>) 
                 exe_dir.join("jre").join("bin").join(java_binary_name()),
             ] {
                 if candidate.is_file() {
-                    return Ok(candidate);
+                    return Ok(strip_windows_verbatim_prefix(&candidate));
                 }
             }
         }
@@ -818,7 +839,7 @@ pub fn discover_java(java_override: Option<&Path>, bundled_java: Option<&Path>) 
         if !trimmed.is_empty() {
             let bin = PathBuf::from(trimmed).join("bin").join(java_binary_name());
             if bin.is_file() {
-                return Ok(bin);
+                return Ok(strip_windows_verbatim_prefix(&bin));
             }
         }
     }
@@ -827,7 +848,7 @@ pub fn discover_java(java_override: Option<&Path>, bundled_java: Option<&Path>) 
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(java_binary_name());
             if candidate.is_file() {
-                return Ok(candidate);
+                return Ok(strip_windows_verbatim_prefix(&candidate));
             }
         }
     }
@@ -847,7 +868,7 @@ pub fn discover_java(java_override: Option<&Path>, bundled_java: Option<&Path>) 
                     .collect();
                 dirs.sort();
                 if let Some(last) = dirs.pop() {
-                    return Ok(last);
+                    return Ok(strip_windows_verbatim_prefix(&last));
                 }
             }
         }

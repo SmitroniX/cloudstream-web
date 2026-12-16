@@ -281,6 +281,7 @@ export interface AppSettings {
 
   javaPath?: string | null;
   jvmMaxHeapMb: number;
+  hasCompletedOnboarding: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -339,6 +340,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 
   javaPath: null,
   jvmMaxHeapMb: 512,
+  hasCompletedOnboarding: false,
 };
 
 export interface SuggestedRepo {
@@ -408,6 +410,72 @@ export type NavTab =
   | 'home'
   | 'search'
   | 'library'
+  | 'watch_together'
   | 'extensions'
   | 'downloads'
+  | 'guide'
   | 'settings';
+
+export interface WatchTogetherHostInfo {
+  roomCode: string;
+  lanWsUrl: string;
+  localWsUrl: string;
+  port: number;
+}
+
+export interface WatchTogetherMedia {
+  apiName: string;
+  mediaUrl: string;
+  title: string;
+  posterUrl?: string | null;
+  episodeData: string;
+  episodeName?: string | null;
+  season?: number | null;
+  episode?: number | null;
+}
+
+export interface WatchTogetherParticipant {
+  id: string;
+  name: string;
+  isHost: boolean;
+  joinedAtMs: number;
+}
+
+export interface WatchTogetherRoomState {
+  roomCode: string;
+  hostId: string;
+  allowGuestControl: boolean;
+  media: WatchTogetherMedia | null;
+  playing: boolean;
+  positionSecs: number;
+  playbackRate: number;
+  updatedAtMs: number;
+  participants: WatchTogetherParticipant[];
+}
+
+export interface WatchTogetherChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  sentAtMs: number;
+  system?: boolean;
+}
+
+export interface WatchTogetherReaction {
+  id: string;
+  senderId: string;
+  senderName: string;
+  emoji: string;
+  sentAtMs: number;
+}
+
+export interface WatchTogetherSyncEvent {
+  seq: number;
+  senderId: string;
+  action: string;
+  playing: boolean;
+  positionSecs: number;
+  playbackRate: number;
+  sentAtMs: number;
+}

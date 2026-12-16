@@ -10,6 +10,9 @@
     <a href="https://github.com/hehewhy321-afk/cloudstream-desktop/releases">
       <img src="https://img.shields.io/github/v/release/hehewhy321-afk/cloudstream-desktop?include_prereleases&label=Release&color=f5b82e" alt="Latest Release" />
     </a>
+    <a href="https://github.com/hehewhy321-afk/cloudstream-desktop/releases">
+      <img src="https://img.shields.io/github/downloads/hehewhy321-afk/cloudstream-desktop/total?label=Downloads&color=22c55e" alt="Total Downloads" />
+    </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="GPL-3.0 License" />
     </a>
@@ -31,8 +34,12 @@
 - **Full Existing `.cs3` Extension Support** — Run real CloudStream Android extensions (`repo.json`, `plugins.json`, `.cs3` DEX plugins, and `cloudstreamrepo://` links) natively on Windows and Linux without an Android emulator.
 - **Zero Prerequisites for End Users** — Release builds embed the frontend, Rust streaming proxy, `.cs3` runtime (`cs3-runtime-all.jar`), and a minimized `jlink` Java runtime inside a **single standalone executable** or **Windows/Linux installer**. No manual Java or external media player setup required.
 - **Built-In Theater Player (`hls.js` + HTML5)** — Plays HLS (`.m3u8`) and direct video streams out of the box through an embedded local Rust HTTP/CORS/Range proxy, with automatic server fallback, persistent volume, 10-second cursor-idle HUD, custom subtitle styling, and keyboard shortcuts (`Space`, `Left/Right`, `Up/Down`, `M`, `F`, `Esc`).
-- **External Player Integration (`mpv` / `VLC` / `ffplay`)** — Optional one-click handoff with headers, `Referer`, subtitles, start timestamp, and live `mpv` IPC watch-progress sync.
-- **Serivia-Inspired Cinema UI** — Stacked spotlight hero carousel, Latest-first section ordering, sidebar **Continue Watching** cards, multi-provider global search (`Ctrl+K`), favorites/library tracking, offline downloads, and full CloudStream App Settings parity (Themes, Subtitles, DNS-over-HTTPS, Proxy, Storage Stats, JSON Backup/Restore).
+- **Watch Together (P2P & LAN Sync)** — Host or join synchronized watch parties using either Internet P2P room codes (`CS-XXXXXX`) or a local Wi-Fi Rust WebSocket hub with live chat, quick emoji reactions, and latency readout right inside the theater player.
+- **Interactive Setup Guide & ISP Bypass** — Built-in first-launch walkthrough and **Guide & Help** page featuring 1-click Cloudflare (`1.1.1.1`) / AdGuard DNS-over-HTTPS ISP bypass, per-extension custom mirror domains, and proxy settings.
+- **External Player & LAN Casting (`Cast To` / `mpv` / `VLC`)** — Generate LAN stream URLs for Smart TVs and mobile players on the same Wi-Fi, or launch local `mpv`/`VLC` with live watch-progress sync.
+- **Serivia-Inspired Cinema UI + System / Light / Dark Themes** — Stacked spotlight hero carousel with manual & auto-slide controls, **Recommended For You** personalization, collapsible sidebar, real-time `.cs3` plugin loading, dynamic per-plugin settings, expanded filters (**Asian Dramas**, **Cartoons**, **Others**), and Favorites management.
+
+> See [CHANGELOG.md](CHANGELOG.md) for detailed release notes per version.
 
 ---
 

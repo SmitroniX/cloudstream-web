@@ -1,18 +1,22 @@
 import { useEffect } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { OnboardingGuideModal } from './components/OnboardingGuideModal';
 import { Sidebar } from './components/Sidebar';
 import { StreamExtractorModal } from './components/StreamExtractorModal';
 import { TopBar } from './components/TopBar';
 import { VideoPlayer } from './components/VideoPlayer';
 import { AppProvider, useApp } from './context/AppContext';
+import { WatchTogetherProvider } from './context/WatchTogetherContext';
 import { DetailsPage } from './pages/DetailsPage';
 import { DownloadsPage } from './pages/DownloadsPage';
 import { ExtensionsPage } from './pages/ExtensionsPage';
+import { GuidePage } from './pages/GuidePage';
 import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
 import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { WatchTogetherPage } from './pages/WatchTogetherPage';
 
 function ToastOverlay() {
   const { toasts, dismissToast } = useApp();
@@ -106,10 +110,14 @@ function AppShell() {
         return <SearchPage />;
       case 'library':
         return <LibraryPage />;
+      case 'watch_together':
+        return <WatchTogetherPage />;
       case 'extensions':
         return <ExtensionsPage />;
       case 'downloads':
         return <DownloadsPage />;
+      case 'guide':
+        return <GuidePage />;
       case 'settings':
         return <SettingsPage />;
     }
@@ -150,6 +158,7 @@ function AppShell() {
         />
       )}
 
+      <OnboardingGuideModal />
       <ToastOverlay />
     </div>
   );
@@ -184,7 +193,9 @@ export function App() {
   return (
     <ErrorBoundary>
       <AppProvider>
-        <AppShell />
+        <WatchTogetherProvider>
+          <AppShell />
+        </WatchTogetherProvider>
       </AppProvider>
     </ErrorBoundary>
   );
