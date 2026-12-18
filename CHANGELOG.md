@@ -2,6 +2,16 @@
 
 All notable changes to **CloudStream Desktop** are documented in this file.
 
+## [0.2.6] - 2026-12-18
+
+### Editorial Bento Default, Crisp 3s Hero Slider, Enriched Cast & Floating Popup Player
+- **Editorial Bento Default & Cleaner Home Navigation:** Made **Editorial Bento** (`bento`) the default layout on startup (with a one-time migration on upgrade) and removed the redundant Back button from the Home root top bar.
+- **Crisp Uncropped Hero Banner & Reliable 3s Auto-Slider:** Upgraded the Hero Spotlight into a layered editorial showcase (ambient blurred backdrop + dark gradient scrim + sharp framed poster / full-bleed wide art) and removed cursor-hover freeze so slides smoothly auto-advance every 3 seconds alongside working Prev/Next arrows and indicator dots.
+- **Enriched Actor Details, Character Roles & Bios (`metadata.rs` + `DetailsPage.tsx`):** Added background metadata enrichment via TVMaze, Cinemeta, and Wikipedia to show cast portraits, playing character names (`as <Character>`), missing director/writer/rating info, and clickable Actor Bio modals.
+- **Scrollbar-Free Recommended & Cast Shelves:** Replaced native bottom horizontal scrollbars on **More Like This / Recommended** and **Cast & Crew** in `DetailsPage` with Left/Right chevron arrows and mouse-wheel horizontal scrolling.
+- **Floating Overlay Popup Video Mode (`set_window_popup_mode` + `VideoPlayer.tsx`):** Added a draggable, always-on-top compact overlay window mode (`480x270`) inside the video player with mini hover controls and a **Back to Default** restore button (`Escape` / close cleanup included).
+- **GitHub Pages Deployment Enabled:** Configured repository Pages source to **GitHub Actions** so `Deploy Static Website to GitHub Pages` publishes cleanly.
+
 ## [0.2.5] - 2026-12-18
 
 ### One-Time Onboarding, In-App Auto-Updater, 4 Creative UI Layouts & Official Website

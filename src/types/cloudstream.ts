@@ -94,6 +94,33 @@ export interface ActorProfile {
   role?: string | null;
 }
 
+export interface EnrichedActor {
+  name: string;
+  role?: string;
+  imageUrl?: string;
+}
+
+export interface EnrichedMediaMetadata {
+  actors: EnrichedActor[];
+  backdropUrl?: string;
+  imdbId?: string;
+  tmdbId?: number;
+  description?: string;
+  genres: string[];
+  rating?: string;
+  duration?: number;
+  director?: string;
+  writer?: string;
+  source?: string;
+}
+
+export interface ActorBioResult {
+  name: string;
+  imageUrl?: string;
+  summary?: string;
+  pageUrl?: string;
+}
+
 export interface PluginProviderDomain {
   name: string;
   mainUrl: string;
@@ -351,7 +378,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showContinueWatchingInSidebar: true,
   showRatings: true,
   showQualityBadges: true,
-  heroAutoRotateSecs: 8,
+  heroAutoRotateSecs: 3,
   compactSidebar: false,
   sidebarMode: 'expanded',
   enableNsfw: false,
@@ -375,7 +402,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   javaPath: null,
   jvmMaxHeapMb: 512,
   hasCompletedOnboarding: false,
-  uiLayout: 'serivia',
+  uiLayout: 'bento',
   autoCheckUpdates: true,
   skippedUpdateVersion: null,
 };

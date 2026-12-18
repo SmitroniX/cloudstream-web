@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  Film,
   Heart,
   Loader2,
   Play,
@@ -18,6 +19,7 @@ import * as api from '../api/tauri';
 import { MediaCard } from '../components/MediaCard';
 import { ProxiedImage } from '../components/ProxiedImage';
 import { useApp } from '../context/AppContext';
+import { useProxiedImage } from '../hooks/useProxiedImage';
 import type { HomePageSection, SearchItem } from '../types/cloudstream';
 import { extractErrorMessage, formatDuration } from '../utils/format';
 import { buildPersonalizedRecommendations } from '../utils/recommendations';
@@ -57,12 +59,12 @@ function HeroMetaPills({
   const pillClass =
     surface === 'card'
       ? 'rounded-full bg-[var(--bg-control)] px-3 py-1 text-[11px] font-medium text-[var(--text-primary)]'
-      : 'rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md';
+      : 'rounded-full bg-black/50 px-3 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md ring-1 ring-white/10';
 
   const dubClass =
     surface === 'card'
       ? 'rounded-full bg-[var(--accent-brand-soft)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-brand)]'
-      : 'rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-[var(--accent-brand)] backdrop-blur-md';
+      : 'rounded-full bg-black/50 px-3 py-1 text-[11px] font-semibold text-[var(--accent-brand)] backdrop-blur-md ring-1 ring-white/10';
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -78,6 +80,127 @@ function HeroMetaPills({
         </span>
       )}
       {item.dubStatus && <span className={dubClass}>{item.dubStatus}</span>}
+    </div>
+  );
+}
+
+interface HeroEditorialArtworkProps {
+  item: SearchItem;
+  onSelect?: () => void;
+  variant: 'backdrop-only' | 'poster-card' | 'dock-stage';
+  isLandscape: boolean;
+  onDetectOrientation: (url: string, landscape: boolean) => void;
+}
+
+function HeroEditorialArtwork({
+  item,
+  onSelect,
+  variant,
+  isLandscape,
+  onDetectOrientation,
+}: HeroEditorialArtworkProps) {
+  const resolved = useProxiedImage(
+    item.posterUrl,
+    item.posterHeaders?.Referer ?? item.posterHeaders?.referer,
+  );
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [resolved]);
+
+  const handleLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    if (!item.posterUrl || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+      return;
+    }
+    const landscape =
+      img.naturalWidth / img.naturalHeight >= 1.25 && img.naturalWidth >= 400;
+    onDetectOrientation(item.posterUrl, landscape);
+  };
+
+  if (variant === 'backdrop-only') {
+    if (!resolved || failed) {
+      return (
+        <div className="absolute inset-0 bg-gradient-to-br from-[#1b2230] via-[#12161f] to-[#0b0e14]" />
+      );
+    }
+    return (
+      <img
+        src={resolved}
+        alt={isLandscape ? item.name : ''}
+        aria-hidden={!isLandscape}
+        onLoad={handleLoad}
+        onError={() => setFailed(true)}
+        className={
+          isLandscape
+            ? 'h-full w-full object-cover object-center transition-transform duration-700'
+            : 'h-full w-full scale-125 object-cover blur-2xl opacity-55 brightness-75 saturate-125'
+        }
+      />
+    );
+  }
+
+  if (variant === 'poster-card') {
+    return (
+      <button
+        type="button"
+        onClick={onSelect}
+        title={`Open ${item.name}`}
+        className="group/poster relative hidden aspect-[2/3] h-[220px] shrink-0 overflow-hidden rounded-2xl border border-white/25 bg-black/50 shadow-[0_18px_45px_rgba(0,0,0,0.7)] transition-transform duration-300 hover:scale-[1.03] sm:block sm:h-[250px] lg:h-[290px]"
+      >
+        {!resolved || failed ? (
+          <div className="flex h-full w-full items-center justify-center bg-[#181c24] text-white/40">
+            <Film className="h-8 w-8" />
+          </div>
+        ) : (
+          <img
+            src={resolved}
+            alt={item.name}
+            onLoad={handleLoad}
+            onError={() => setFailed(true)}
+            className="h-full w-full object-cover object-top"
+          />
+        )}
+      </button>
+    );
+  }
+
+  // dock-stage
+  return (
+    <div className="relative h-full w-full overflow-hidden bg-[#0b0e14]">
+      {resolved && !failed ? (
+        <img
+          src={resolved}
+          alt={isLandscape ? item.name : ''}
+          aria-hidden={!isLandscape}
+          onLoad={handleLoad}
+          onError={() => setFailed(true)}
+          className={
+            isLandscape
+              ? 'h-full w-full object-cover object-center'
+              : 'h-full w-full scale-125 object-cover blur-2xl opacity-50 brightness-75 saturate-125'
+          }
+        />
+      ) : (
+        <div className="h-full w-full bg-gradient-to-br from-[#1b2230] via-[#12161f] to-[#0b0e14]" />
+      )}
+      {!isLandscape && resolved && !failed && (
+        <div className="absolute inset-0 flex items-center justify-center p-5">
+          <button
+            type="button"
+            onClick={onSelect}
+            title={`Open ${item.name}`}
+            className="relative aspect-[2/3] h-[215px] overflow-hidden rounded-2xl border border-white/25 bg-black/50 shadow-[0_18px_45px_rgba(0,0,0,0.7)] transition-transform duration-300 hover:scale-[1.03] md:h-[285px]"
+          >
+            <img
+              src={resolved}
+              alt={item.name}
+              className="h-full w-full object-cover object-top"
+            />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -108,7 +231,8 @@ export function HomePage() {
   const [error, setError] = useState<string | null>(null);
   const [heroBusy, setHeroBusy] = useState(false);
   const [heroIndex, setHeroIndex] = useState(0);
-  const [heroHovered, setHeroHovered] = useState(false);
+  const [heroPressed, setHeroPressed] = useState(false);
+  const [heroLandscapeMap, setHeroLandscapeMap] = useState<Record<string, boolean>>({});
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [refreshingManual, setRefreshingManual] = useState(false);
   const [retryingStartup, setRetryingStartup] = useState(false);
@@ -162,7 +286,7 @@ export function HomePage() {
   useEffect(() => {
     setSelectedCategory('All');
     setHeroIndex(0);
-    setHeroHovered(false);
+    setHeroPressed(false);
     loadHomePage(activeProvider, 1, false);
   }, [activeProvider, homeRefreshNonce, loadHomePage]);
 
@@ -269,15 +393,35 @@ export function HomePage() {
     }
   }, [heroIndex, heroSlides.length]);
 
-  // Auto-rotate hero spotlight via settings.heroAutoRotateSecs
+  const handleHeroOrientation = useCallback((url: string, landscape: boolean) => {
+    setHeroLandscapeMap((prev) =>
+      prev[url] === landscape ? prev : { ...prev, [url]: landscape },
+    );
+  }, []);
+
+  // Auto-rotate hero spotlight via settings.heroAutoRotateSecs (fallback 3s; hover does not freeze)
   useEffect(() => {
-    const secs = settings.heroAutoRotateSecs;
-    if (!secs || secs <= 0 || heroSlides.length <= 1 || heroHovered) return;
+    const secs =
+      typeof settings.heroAutoRotateSecs === 'number'
+        ? settings.heroAutoRotateSecs
+        : 3;
+    if (secs <= 0 || heroSlides.length <= 1 || heroPressed) return;
     const id = window.setTimeout(() => {
       setHeroIndex((idx) => (idx + 1) % heroSlides.length);
     }, secs * 1000);
     return () => window.clearTimeout(id);
-  }, [heroIndex, heroSlides.length, heroHovered, settings.heroAutoRotateSecs]);
+  }, [heroIndex, heroSlides.length, heroPressed, settings.heroAutoRotateSecs]);
+
+  useEffect(() => {
+    if (!heroPressed) return;
+    const release = () => setHeroPressed(false);
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    return () => {
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+    };
+  }, [heroPressed]);
 
   const goPrevHero = () => {
     if (heroSlides.length <= 1) return;
@@ -503,23 +647,161 @@ export function HomePage() {
     : false;
 
   const renderOverlayHeroCard = (
-    hero: SearchItem,
     heightClass: string,
     showDotsInside = false,
   ) => (
     <div
-      className={`keep-dark-overlay relative ${heightClass} min-w-0 flex-1 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-2xl ring-1 ring-white/[0.08]`}
+      onPointerDown={() => setHeroPressed(true)}
+      className={`keep-dark-overlay relative ${heightClass} min-w-0 flex-1 overflow-hidden rounded-3xl bg-[#0B0E14] shadow-2xl ring-1 ring-white/15`}
     >
-      <ProxiedImage
-        src={hero.posterUrl}
-        referer={hero.posterHeaders?.Referer ?? hero.posterHeaders?.referer}
-        alt={hero.name}
-        className="h-full w-full object-cover transition-transform duration-700"
-      />
+      {/* Smooth cross-fading slides */}
+      {heroSlides.map((slide, idx) => {
+        const isActive = idx === heroIndex;
+        const isSlideLandscape = Boolean(
+          slide.posterUrl && heroLandscapeMap[slide.posterUrl],
+        );
+        const isSlideBookmarked = library.some(
+          (l) => l.apiName === slide.apiName && l.url === slide.url,
+        );
 
-      {/* Rich readability scrims */}
-      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/35" />
-      <div className="absolute inset-0 bg-gradient-to-r from-black/65 via-transparent to-transparent" />
+        return (
+          <div
+            key={`${slide.url}-${idx}`}
+            aria-hidden={!isActive}
+            className={`absolute inset-0 transition-all duration-500 ease-out ${
+              isActive
+                ? 'z-10 translate-x-0 opacity-100 pointer-events-auto'
+                : 'z-0 scale-[1.015] opacity-0 pointer-events-none'
+            }`}
+          >
+            {/* Ambient blurred backdrop (for portrait posters) or crisp landscape backdrop */}
+            <HeroEditorialArtwork
+              item={slide}
+              variant="backdrop-only"
+              isLandscape={isSlideLandscape}
+              onDetectOrientation={handleHeroOrientation}
+            />
+
+            {/* Crisp editorial scrims for guaranteed dark/light-theme text legibility */}
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0B0E14]/95 via-[#0B0E14]/75 to-[#0B0E14]/35" />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0E14]/90 via-transparent to-[#0B0E14]/45" />
+
+            {/* Foreground editorial layout */}
+            <div className="relative z-10 flex h-full items-center justify-between gap-6 px-14 py-5">
+              <div className="flex h-full min-w-0 flex-1 flex-col justify-between gap-3">
+                <div className="pr-20">
+                  <HeroMetaPills
+                    item={slide}
+                    showQualityBadges={settings.showQualityBadges}
+                    showRatings={settings.showRatings}
+                  />
+                </div>
+
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openMediaDetails(slide.apiName, slide.url, slide)
+                    }
+                    className="group block max-w-xl text-left"
+                  >
+                    <h1 className="line-clamp-2 text-xl font-bold leading-tight tracking-tight text-white drop-shadow transition-colors group-hover:text-[var(--accent-brand)] sm:text-2xl lg:text-[28px]">
+                      {slide.name}
+                    </h1>
+                    <p className="mt-1 flex items-center gap-2 text-xs text-white/75">
+                      <span>{slide.apiName}</span>
+                      <span>•</span>
+                      <span className="underline-offset-2 group-hover:underline">
+                        View details &amp; episodes
+                      </span>
+                    </p>
+                  </button>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={heroBusy}
+                      onClick={() => handleHeroPlay(slide)}
+                      title="Play Now"
+                      className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-5 py-2.5 text-xs font-semibold text-[#14171C] shadow-lg transition-all hover:scale-[1.02] hover:bg-[var(--accent-brand-hover)] disabled:opacity-60"
+                    >
+                      {heroBusy ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Play className="h-4 w-4 fill-current" />
+                      )}
+                      <span>Play Now</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openMediaDetails(slide.apiName, slide.url, slide)
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-black/50 px-4 py-2.5 text-xs font-medium text-white backdrop-blur-md transition-colors hover:bg-black/75"
+                    >
+                      <span>Details</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleLibraryBookmark(slide)}
+                      title={
+                        isSlideBookmarked
+                          ? 'Remove from Favorites'
+                          : 'Save to Favorites'
+                      }
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full backdrop-blur-md transition-all hover:scale-105 ${
+                        isSlideBookmarked
+                          ? 'bg-[var(--accent-brand)] text-[#14171C]'
+                          : 'border border-white/25 bg-black/50 text-white hover:bg-black/75'
+                      }`}
+                    >
+                      <Heart
+                        className={`h-4 w-4 ${
+                          isSlideBookmarked ? 'fill-current' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {!isSlideLandscape && (
+                <HeroEditorialArtwork
+                  item={slide}
+                  variant="poster-card"
+                  isLandscape={false}
+                  onDetectOrientation={handleHeroOrientation}
+                  onSelect={() =>
+                    openMediaDetails(slide.apiName, slide.url, slide)
+                  }
+                />
+              )}
+            </div>
+          </div>
+        );
+      })}
+
+      {/* Indicator dots pill (top-right inside hero) */}
+      {showDotsInside && heroSlides.length > 1 && (
+        <div className="absolute right-5 top-5 z-20 flex items-center gap-1.5 rounded-full bg-black/55 px-2.5 py-1.5 backdrop-blur-md ring-1 ring-white/15">
+          {heroSlides.map((slide, idx) => (
+            <button
+              key={`dot-${slide.url}-${idx}`}
+              type="button"
+              aria-label={`Show spotlight ${idx + 1}`}
+              onClick={() => setHeroIndex(idx)}
+              className={`h-1.5 rounded-full transition-all ${
+                idx === heroIndex
+                  ? 'w-4 bg-white'
+                  : 'w-1.5 bg-white/40 hover:bg-white/75'
+              }`}
+            />
+          ))}
+        </div>
+      )}
 
       {/* Left & Right Hero Navigation Arrows */}
       {heroSlides.length > 1 && (
@@ -532,7 +814,7 @@ export function HomePage() {
             }}
             aria-label="Previous slide"
             title="Previous slide"
-            className="absolute left-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/70"
+            className="absolute left-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/80"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
@@ -544,88 +826,12 @@ export function HomePage() {
             }}
             aria-label="Next slide"
             title="Next slide"
-            className="absolute right-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/70"
+            className="absolute right-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/80"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
         </>
       )}
-
-      {/* Top Metadata + optional inside dots */}
-      <div className="absolute inset-x-5 top-4 flex items-center justify-between gap-3">
-        <HeroMetaPills
-          item={hero}
-          showQualityBadges={settings.showQualityBadges}
-          showRatings={settings.showRatings}
-        />
-
-        {showDotsInside && heroSlides.length > 1 && (
-          <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-2.5 py-1.5 backdrop-blur-md">
-            {heroSlides.map((slide, idx) => (
-              <button
-                key={`${slide.url}-${idx}`}
-                type="button"
-                aria-label={`Show spotlight ${idx + 1}`}
-                onClick={() => setHeroIndex(idx)}
-                className={`h-1.5 rounded-full transition-all ${
-                  idx === heroIndex
-                    ? 'w-4 bg-white'
-                    : 'w-1.5 bg-white/40 hover:bg-white/75'
-                }`}
-              />
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Bottom-left Frosted Play Button + Title & Bottom-right Heart Toggle */}
-      <div className="absolute inset-x-5 bottom-5 flex items-end justify-between gap-4">
-        <div className="flex min-w-0 items-center gap-3.5">
-          <button
-            type="button"
-            disabled={heroBusy}
-            onClick={() => handleHeroPlay(hero)}
-            title="Play Now"
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/25 text-white shadow-lg backdrop-blur-md transition-all hover:scale-105 hover:bg-white/35 disabled:opacity-60"
-          >
-            {heroBusy ? (
-              <Loader2 className="h-5 w-5 animate-spin" />
-            ) : (
-              <Play className="h-5 w-5 fill-current pl-0.5" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openMediaDetails(hero.apiName, hero.url, hero)}
-            className="group min-w-0 text-left"
-          >
-            <h1 className="truncate text-lg font-bold tracking-tight text-white drop-shadow transition-colors group-hover:text-[var(--accent-brand)] sm:text-2xl">
-              {hero.name}
-            </h1>
-            <p className="mt-0.5 flex items-center gap-2 text-xs text-white/75">
-              <span>{hero.apiName}</span>
-              <span>•</span>
-              <span className="underline-offset-2 group-hover:underline">
-                View details &amp; episodes
-              </span>
-            </p>
-          </button>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => toggleLibraryBookmark(hero)}
-          title={isHeroBookmarked ? 'Remove from Favorites' : 'Save to Favorites'}
-          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full backdrop-blur-md transition-all hover:scale-105 ${
-            isHeroBookmarked
-              ? 'bg-[var(--accent-brand)] text-[#14171C]'
-              : 'border border-white/25 bg-black/35 text-white hover:bg-white/20'
-          }`}
-        >
-          <Heart className={`h-4 w-4 ${isHeroBookmarked ? 'fill-current' : ''}`} />
-        </button>
-      </div>
     </div>
   );
 
@@ -762,11 +968,7 @@ export function HomePage() {
 
       {/* Hero Spotlight Area — Distinct per layout */}
       {currentHero && uiLayout === 'serivia' && (
-        <section
-          onMouseEnter={() => setHeroHovered(true)}
-          onMouseLeave={() => setHeroHovered(false)}
-          className="space-y-2.5"
-        >
+        <section className="space-y-2.5">
           {heroSlides.length > 1 && (
             <div className="flex items-center justify-end gap-1.5 pr-2">
               {heroSlides.map((slide, idx) => (
@@ -777,8 +979,8 @@ export function HomePage() {
                   onClick={() => setHeroIndex(idx)}
                   className={`h-1.5 rounded-full transition-all ${
                     idx === heroIndex
-                      ? 'w-4 bg-white'
-                      : 'w-1.5 bg-white/30 hover:bg-white/60'
+                      ? 'w-5 bg-[var(--accent-brand)]'
+                      : 'w-1.5 bg-[var(--text-muted)]/40 hover:bg-[var(--text-secondary)]'
                   }`}
                 />
               ))}
@@ -786,7 +988,7 @@ export function HomePage() {
           )}
 
           <div className="flex items-center gap-3.5">
-            {renderOverlayHeroCard(currentHero, 'h-[300px] sm:h-[330px] lg:h-[360px]')}
+            {renderOverlayHeroCard('h-[300px] sm:h-[330px] lg:h-[360px]')}
 
             {peekOne && (
               <div className="hidden w-[190px] shrink-0 items-center gap-3 md:flex lg:w-[250px]">
@@ -839,18 +1041,12 @@ export function HomePage() {
       )}
 
       {currentHero && uiLayout === 'topbar' && (
-        <section
-          onMouseEnter={() => setHeroHovered(true)}
-          onMouseLeave={() => setHeroHovered(false)}
-        >
-          {renderOverlayHeroCard(currentHero, 'h-[380px]', true)}
-        </section>
+        <section>{renderOverlayHeroCard('h-[380px]', true)}</section>
       )}
 
       {currentHero && uiLayout === 'dock' && (
         <section
-          onMouseEnter={() => setHeroHovered(true)}
-          onMouseLeave={() => setHeroHovered(false)}
+          onPointerDown={() => setHeroPressed(true)}
           className="grid grid-cols-1 overflow-hidden rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] shadow-xl md:grid-cols-12"
         >
           <div className="flex flex-col justify-between gap-5 p-6 md:col-span-5 lg:p-8">
@@ -979,30 +1175,44 @@ export function HomePage() {
             </div>
           </div>
 
-          <div className="keep-dark-overlay relative min-h-[240px] md:col-span-7 md:min-h-[340px]">
-            <ProxiedImage
-              src={currentHero.posterUrl}
-              referer={
-                currentHero.posterHeaders?.Referer ??
-                currentHero.posterHeaders?.referer
-              }
-              alt={currentHero.name}
-              className="h-full w-full object-cover"
-            />
-            <div className="pointer-events-none absolute inset-y-0 left-0 hidden w-24 bg-gradient-to-r from-[var(--bg-sidebar)] to-transparent md:block" />
+          <div className="keep-dark-overlay relative min-h-[250px] md:col-span-7 md:min-h-[340px]">
+            {heroSlides.map((slide, idx) => {
+              const isActive = idx === heroIndex;
+              const isSlideLandscape = Boolean(
+                slide.posterUrl && heroLandscapeMap[slide.posterUrl],
+              );
+              return (
+                <div
+                  key={`dock-art-${slide.url}-${idx}`}
+                  aria-hidden={!isActive}
+                  className={`absolute inset-0 transition-opacity duration-500 ease-out ${
+                    isActive
+                      ? 'z-10 opacity-100 pointer-events-auto'
+                      : 'z-0 opacity-0 pointer-events-none'
+                  }`}
+                >
+                  <HeroEditorialArtwork
+                    item={slide}
+                    variant="dock-stage"
+                    isLandscape={isSlideLandscape}
+                    onDetectOrientation={handleHeroOrientation}
+                    onSelect={() =>
+                      openMediaDetails(slide.apiName, slide.url, slide)
+                    }
+                  />
+                </div>
+              );
+            })}
+            <div className="pointer-events-none absolute inset-y-0 left-0 z-20 hidden w-24 bg-gradient-to-r from-[var(--bg-sidebar)] to-transparent md:block" />
           </div>
         </section>
       )}
 
       {currentHero && uiLayout === 'bento' && (
-        <section
-          onMouseEnter={() => setHeroHovered(true)}
-          onMouseLeave={() => setHeroHovered(false)}
-          className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12"
-        >
+        <section className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12">
           {/* Left 2/3 Wide Hero Spotlight */}
           <div className="lg:col-span-8">
-            {renderOverlayHeroCard(currentHero, 'h-[340px] lg:h-[380px]', true)}
+            {renderOverlayHeroCard('h-[340px] lg:h-[380px]', true)}
           </div>
 
           {/* Right 1/3 Interactive Continue Watching & Up Next Panel */}

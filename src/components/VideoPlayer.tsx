@@ -12,12 +12,14 @@ import {
   ExternalLink,
   FastForward,
   Gauge,
+  GripHorizontal,
   Layers,
   Loader2,
   Maximize,
   Maximize2,
   Minimize,
   Pause,
+  PictureInPicture2,
   Play,
   RotateCcw,
   RotateCw,
@@ -26,6 +28,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import * as api from '../api/tauri';
 import { useApp, type PlaybackSession } from '../context/AppContext';
@@ -304,6 +307,7 @@ export function VideoPlayer({
     settings.resizeMode || 'contain',
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPopupMode, setIsPopupMode] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [activeDrawer, setActiveDrawer] = useState<
     'sources' | 'audio' | 'subtitles' | 'speed' | 'party' | null
@@ -359,6 +363,10 @@ export function VideoPlayer({
   nativeVideoReadyRef.current = nativeVideoReady;
   const isFullscreenRef = useRef(false);
   isFullscreenRef.current = isFullscreen;
+  const isPopupModeRef = useRef(false);
+  isPopupModeRef.current = isPopupMode;
+  const popupTransitionRef = useRef(false);
+  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
   const resolvedSourceSubUrlsRef = useRef<Set<string>>(new Set());
   const nativeOpQueueRef = useRef<Promise<void>>(Promise.resolve());
   const nativeEofHandledRef = useRef(false);
@@ -1297,6 +1305,10 @@ export function VideoPlayer({
   useEffect(() => {
     return () => {
       document.documentElement.classList.remove('cs-native-video-active');
+      if (isPopupModeRef.current) {
+        isPopupModeRef.current = false;
+        void api.setWindowPopupMode(false).catch(() => {});
+      }
       void persistProgressRef.current();
       void enqueueNativeOp(() => api.nativePlayerClose().catch(() => {}));
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
@@ -1836,10 +1848,68 @@ export function VideoPlayer({
     }
   }, []);
 
+  const enterPopupMode = useCallback(async () => {
+    if (isPopupModeRef.current || popupTransitionRef.current) return;
+    popupTransitionRef.current = true;
+    try {
+      setActiveDrawer(null);
+      const currentlyFs =
+        isFullscreenRef.current ||
+        (await api.isWindowFullscreen().catch(() => false));
+      if (currentlyFs) {
+        await setNativeFullscreen(false);
+      }
+      const enabled = await api.setWindowPopupMode(true);
+      if (enabled) {
+        isPopupModeRef.current = true;
+        setIsPopupMode(true);
+        revealHud();
+      }
+    } catch (err) {
+      notify(
+        `Failed to enter popup overlay: ${extractErrorMessage(err)}`,
+        'error',
+      );
+    } finally {
+      popupTransitionRef.current = false;
+    }
+  }, [notify, revealHud, setNativeFullscreen]);
+
+  const exitPopupMode = useCallback(async () => {
+    if (!isPopupModeRef.current && !popupTransitionRef.current) return;
+    isPopupModeRef.current = false;
+    setIsPopupMode(false);
+    setActiveDrawer(null);
+    controlsHoveredRef.current = false;
+    revealHud();
+    try {
+      await api.setWindowPopupMode(false);
+    } catch {
+      // ignore window restore errors
+    }
+  }, [revealHud]);
+
   const toggleFullscreen = useCallback(() => {
+    if (isPopupModeRef.current) {
+      void exitPopupMode().then(() => setNativeFullscreen(true));
+      revealHud();
+      return;
+    }
     void setNativeFullscreen(!isFullscreenRef.current);
     revealHud();
-  }, [revealHud, setNativeFullscreen]);
+  }, [exitPopupMode, revealHud, setNativeFullscreen]);
+
+  const handleContainerMouseLeave = useCallback(() => {
+    if (!isPopupModeRef.current) return;
+    controlsHoveredRef.current = false;
+    if (!playingRef.current || scrubTimeRef.current !== null) return;
+    if (hideTimerRef.current) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    hudVisibleRef.current = false;
+    setHudVisible(false);
+  }, []);
 
   const handleClose = useCallback(async () => {
     await persistProgress();
@@ -1850,6 +1920,11 @@ export function VideoPlayer({
       setNativeVideoReady(false);
       document.documentElement.classList.remove('cs-native-video-active');
       await enqueueNativeOp(() => api.nativePlayerClose().catch(() => {}));
+    }
+    if (isPopupModeRef.current) {
+      isPopupModeRef.current = false;
+      setIsPopupMode(false);
+      await api.setWindowPopupMode(false).catch(() => {});
     }
     const currentlyFs =
       isFullscreenRef.current ||
@@ -1906,6 +1981,8 @@ export function VideoPlayer({
           e.preventDefault();
           if (activeDrawer) {
             setActiveDrawer(null);
+          } else if (isPopupModeRef.current) {
+            void exitPopupMode();
           } else if (isFullscreenRef.current) {
             void setNativeFullscreen(false);
           } else {
@@ -1919,6 +1996,7 @@ export function VideoPlayer({
   }, [
     activeDrawer,
     applyVolume,
+    exitPopupMode,
     handleClose,
     revealHud,
     seekBy,
@@ -2131,19 +2209,121 @@ export function VideoPlayer({
     ? nativeSelectedSid != null
     : selectedSubIndex >= 0;
 
+  const effectiveDuration =
+    Number.isFinite(duration) && duration > 0
+      ? duration
+      : probedMedia?.durationSecs && probedMedia.durationSecs > 0
+      ? probedMedia.durationSecs
+      : 0;
+  const displayedTime = scrubTime ?? currentTime;
+  const progressPct =
+    effectiveDuration > 0
+      ? Math.min(100, Math.max(0, (displayedTime / effectiveDuration) * 100))
+      : 0;
+  const bufferedPct =
+    effectiveDuration > 0
+      ? Math.min(100, Math.max(0, (bufferedEnd / effectiveDuration) * 100))
+      : 0;
+
+  const renderSeekBar = (compact: boolean) => (
+    <div className={compact ? 'mb-1.5 flex items-center gap-2' : 'mb-3 flex items-center gap-3'}>
+      <span
+        className={
+          compact
+            ? 'w-10 text-right font-mono text-[10px] text-slate-200'
+            : 'w-14 text-right font-mono text-xs text-slate-200'
+        }
+      >
+        {formatDuration(displayedTime)}
+      </span>
+      <div className={compact ? 'relative flex h-4 flex-1 items-center' : 'relative flex h-5 flex-1 items-center'}>
+        <div
+          className={`pointer-events-none absolute inset-x-0 overflow-hidden rounded-full bg-white/20 ${
+            compact ? 'h-1' : 'h-1.5'
+          }`}
+        >
+          <div
+            className="h-full rounded-full bg-white/35 transition-[width] duration-200"
+            style={{ width: `${bufferedPct}%` }}
+          />
+        </div>
+        <div
+          className={`pointer-events-none absolute left-0 rounded-full bg-[#F5B82E] ${
+            compact ? 'h-1' : 'h-1.5'
+          }`}
+          style={{ width: `${progressPct}%` }}
+        />
+        <input
+          type="range"
+          min={0}
+          max={effectiveDuration > 0 ? effectiveDuration : 100}
+          step={0.5}
+          disabled={effectiveDuration <= 0}
+          value={
+            effectiveDuration > 0
+              ? Math.min(displayedTime, effectiveDuration)
+              : 0
+          }
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            scrubTimeRef.current = next;
+            setScrubTime(next);
+            revealHud();
+          }}
+          onPointerUp={() => commitPendingScrub()}
+          onMouseUp={() => commitPendingScrub()}
+          onTouchEnd={() => commitPendingScrub()}
+          onKeyUp={() => commitPendingScrub()}
+          className={`relative z-10 h-4 w-full cursor-pointer appearance-none bg-transparent disabled:cursor-not-allowed [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#F5B82E] [&::-webkit-slider-thumb]:shadow [&::-webkit-slider-thumb]:transition-transform hover:[&::-webkit-slider-thumb]:scale-125 ${
+            compact
+              ? '[&::-webkit-slider-thumb]:h-2.5 [&::-webkit-slider-thumb]:w-2.5'
+              : '[&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5'
+          }`}
+        />
+      </div>
+      <span
+        className={
+          compact
+            ? 'w-10 font-mono text-[10px] text-slate-400'
+            : 'w-14 font-mono text-xs text-slate-400'
+        }
+      >
+        {effectiveDuration > 0 ? formatDuration(effectiveDuration) : '--:--'}
+      </span>
+    </div>
+  );
+
   return (
     <div
       ref={containerRef}
       onMouseEnter={revealHud}
       onMouseMove={handlePointerMove}
-      className={`cs-native-player-overlay fixed inset-0 z-[60] flex flex-col select-none ${
+      onMouseLeave={handleContainerMouseLeave}
+      className={`cs-native-player-overlay fixed inset-0 ${
+        isPopupMode ? 'z-[100]' : 'z-[60]'
+      } flex flex-col select-none ${
         nativeActive && nativeVideoReady ? 'bg-transparent' : 'bg-black'
       } ${showHud ? '' : 'cursor-none'}`}
     >
       {/* Video Surface */}
       <div
-        onClick={togglePlay}
-        onDoubleClick={toggleFullscreen}
+        onPointerDown={(e) => {
+          if (!isPopupModeRef.current || e.button !== 0) return;
+          dragOriginRef.current = { x: e.clientX, y: e.clientY };
+          void api.startWindowDrag().catch(() => {});
+        }}
+        onClick={(e) => {
+          if (isPopupModeRef.current && dragOriginRef.current) {
+            const dx = Math.abs(e.clientX - dragOriginRef.current.x);
+            const dy = Math.abs(e.clientY - dragOriginRef.current.y);
+            dragOriginRef.current = null;
+            if (dx > 4 || dy > 4) return;
+          }
+          togglePlay();
+        }}
+        onDoubleClick={() => {
+          if (!isPopupModeRef.current) toggleFullscreen();
+        }}
         onWheel={handleVideoWheel}
         className="relative flex flex-1 items-center justify-center overflow-hidden"
       >
@@ -2343,6 +2523,7 @@ export function VideoPlayer({
 
         {!nativeActive && silentAudioWarning && !silentWarningDismissed && (
           <div
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
             className="absolute top-16 left-1/2 z-30 flex -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl border border-amber-500/40 bg-[#12151C]/95 px-4 py-2.5 text-xs shadow-2xl"
           >
@@ -2389,6 +2570,7 @@ export function VideoPlayer({
 
         {streamError && (
           <div
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
             onWheel={(e) => e.stopPropagation()}
@@ -2409,6 +2591,9 @@ export function VideoPlayer({
               <button
                 type="button"
                 onClick={() => {
+                  if (isPopupModeRef.current) {
+                    void exitPopupMode();
+                  }
                   setActiveDrawer('sources');
                   revealHud();
                 }}
@@ -2432,20 +2617,143 @@ export function VideoPlayer({
         )}
       </div>
 
-      {/* Top HUD */}
-      <div
-        onMouseEnter={() => {
-          controlsHoveredRef.current = true;
-          revealHud();
-        }}
-        onMouseLeave={() => {
-          controlsHoveredRef.current = false;
-          scheduleHideHud();
-        }}
-        className={`absolute inset-x-0 top-0 flex transform-gpu items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent px-6 py-4 transition-opacity duration-300 ${
-          showHud ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
-        }`}
-      >
+      {isPopupMode ? (
+        <>
+          {/* Compact Floating Popup Drag Bar */}
+          <div
+            onMouseEnter={() => {
+              controlsHoveredRef.current = true;
+              revealHud();
+            }}
+            onMouseLeave={() => {
+              controlsHoveredRef.current = false;
+              scheduleHideHud();
+            }}
+            onPointerDown={(e) => {
+              if (e.button === 0) {
+                void api.startWindowDrag().catch(() => {});
+              }
+            }}
+            className={`absolute inset-x-0 top-0 flex cursor-grab items-center justify-between gap-2 bg-gradient-to-b from-black/90 via-black/55 to-transparent px-3 py-2 transition-opacity duration-200 active:cursor-grabbing ${
+              showHud ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
+            }`}
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+              <span className="truncate text-[11px] font-semibold text-white">
+                {session.title}
+                {session.episodeName ? ` · ${session.episodeName}` : ''}
+              </span>
+            </div>
+
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="flex shrink-0 items-center gap-1.5"
+            >
+              <button
+                type="button"
+                onClick={() => void exitPopupMode()}
+                title="Restore full window (Esc)"
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-[#F5B82E]/50 bg-black/80 px-2.5 text-[11px] font-semibold text-[#F5B82E] shadow transition-colors hover:bg-[#F5B82E] hover:text-[#14171C]"
+              >
+                <Maximize2 className="h-3 w-3 shrink-0" />
+                <span>Back to Default</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleClose()}
+                title="Close player"
+                aria-label="Close player"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/80 text-slate-200 transition-colors hover:bg-red-500/80 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Compact Floating Popup Bottom Hover Controls */}
+          <div
+            onMouseEnter={() => {
+              controlsHoveredRef.current = true;
+              revealHud();
+            }}
+            onMouseLeave={() => {
+              controlsHoveredRef.current = false;
+              scheduleHideHud();
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`absolute inset-x-0 bottom-0 transform-gpu bg-gradient-to-t from-black/95 via-black/70 to-transparent px-3 pt-5 pb-2.5 transition-opacity duration-200 ${
+              showHud ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
+            }`}
+          >
+            {renderSeekBar(true)}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={togglePlay}
+                  aria-label={playing ? 'Pause' : 'Play'}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent-brand)] text-[#14171C] hover:bg-[var(--accent-brand-hover)]"
+                >
+                  {playing ? (
+                    <Pause className="h-4 w-4 fill-current" />
+                  ) : (
+                    <Play className="h-4 w-4 fill-current pl-0.5" />
+                  )}
+                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}
+                    className="rounded-full p-1.5 text-slate-200 hover:bg-white/10"
+                  >
+                    {muted || volume === 0 ? (
+                      <VolumeX className="h-3.5 w-3.5" />
+                    ) : (
+                      <Volume2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => {
+                      applyVolume(Number(e.target.value));
+                      revealHud();
+                    }}
+                    className="h-1 w-16 cursor-pointer accent-[#F5B82E]"
+                  />
+                </div>
+              </div>
+              <span className="truncate text-[10px] font-medium text-slate-300">
+                {activeNativeVideoTrack?.height && activeNativeVideoTrack.height > 0
+                  ? activeNativeVideoTrack.height >= 2160
+                    ? '4K'
+                    : `${activeNativeVideoTrack.height}p`
+                  : qualityLabel(activeLink?.quality)}
+              </span>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          {/* Top HUD */}
+          <div
+            onMouseEnter={() => {
+              controlsHoveredRef.current = true;
+              revealHud();
+            }}
+            onMouseLeave={() => {
+              controlsHoveredRef.current = false;
+              scheduleHideHud();
+            }}
+            className={`absolute inset-x-0 top-0 flex transform-gpu items-center justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent px-6 py-4 transition-opacity duration-300 ${
+              showHud ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
+            }`}
+          >
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
@@ -2454,7 +2762,7 @@ export function VideoPlayer({
             className="inline-flex h-9 transform-gpu items-center gap-1.5 rounded-full border border-white/15 bg-black/75 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/20"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span>Back</span>
+            {/* <span>Back</span> */}
           </button>
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-white">
@@ -2552,69 +2860,7 @@ export function VideoPlayer({
         }`}
       >
         {/* Seek Bar */}
-        {(() => {
-          const effectiveDuration =
-            Number.isFinite(duration) && duration > 0
-              ? duration
-              : probedMedia?.durationSecs && probedMedia.durationSecs > 0
-              ? probedMedia.durationSecs
-              : 0;
-          const displayedTime = scrubTime ?? currentTime;
-          const progressPct =
-            effectiveDuration > 0
-              ? Math.min(100, Math.max(0, (displayedTime / effectiveDuration) * 100))
-              : 0;
-          const bufferedPct =
-            effectiveDuration > 0
-              ? Math.min(100, Math.max(0, (bufferedEnd / effectiveDuration) * 100))
-              : 0;
-
-          return (
-            <div className="mb-3 flex items-center gap-3">
-              <span className="w-14 text-right font-mono text-xs text-slate-200">
-                {formatDuration(displayedTime)}
-              </span>
-              <div className="relative flex h-5 flex-1 items-center">
-                <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-white/20">
-                  <div
-                    className="h-full rounded-full bg-white/35 transition-[width] duration-200"
-                    style={{ width: `${bufferedPct}%` }}
-                  />
-                </div>
-                <div
-                  className="pointer-events-none absolute left-0 h-1.5 rounded-full bg-[#F5B82E]"
-                  style={{ width: `${progressPct}%` }}
-                />
-                <input
-                  type="range"
-                  min={0}
-                  max={effectiveDuration > 0 ? effectiveDuration : 100}
-                  step={0.5}
-                  disabled={effectiveDuration <= 0}
-                  value={
-                    effectiveDuration > 0
-                      ? Math.min(displayedTime, effectiveDuration)
-                      : 0
-                  }
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
-                    scrubTimeRef.current = next;
-                    setScrubTime(next);
-                    revealHud();
-                  }}
-                  onPointerUp={() => commitPendingScrub()}
-                  onMouseUp={() => commitPendingScrub()}
-                  onTouchEnd={() => commitPendingScrub()}
-                  onKeyUp={() => commitPendingScrub()}
-                  className="relative z-10 h-4 w-full cursor-pointer appearance-none bg-transparent disabled:cursor-not-allowed [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#F5B82E] [&::-webkit-slider-thumb]:shadow [&::-webkit-slider-thumb]:transition-transform hover:[&::-webkit-slider-thumb]:scale-125"
-                />
-              </div>
-              <span className="w-14 font-mono text-xs text-slate-400">
-                {effectiveDuration > 0 ? formatDuration(effectiveDuration) : '--:--'}
-              </span>
-            </div>
-          );
-        })()}
+        {renderSeekBar(false)}
 
         {/* Control Buttons */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2773,6 +3019,16 @@ export function VideoPlayer({
                   : `${activeNativeVideoTrack.height}p`
                 : qualityLabel(activeLink?.quality)}
               {session.links.length > 1 ? ` (${session.links.length})` : ''}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void enterPopupMode()}
+              title="Pop out overlay player"
+              aria-label="Pop out overlay player"
+              className="rounded-full bg-white/10 p-2 text-slate-100 transition-colors hover:bg-white/20"
+            >
+              <PictureInPicture2 className="h-4 w-4" />
             </button>
 
             <button
@@ -3367,6 +3623,8 @@ export function VideoPlayer({
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

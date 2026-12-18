@@ -111,9 +111,10 @@ export function TopBar() {
   };
 
   const isTopNavMode = uiLayout === 'topbar' || uiLayout === 'bento';
+  const showBackButton = canGoBack && !(activeTab === 'home' && !selectedMedia);
   const activeProvObj = providers.find((p) => p.name === activeProvider);
   const currentLayoutObj =
-    LAYOUT_OPTIONS.find((opt) => opt.id === uiLayout) ?? LAYOUT_OPTIONS[0];
+    LAYOUT_OPTIONS.find((opt) => opt.id === uiLayout) ?? LAYOUT_OPTIONS[3];
   const themeLabel =
     settings.theme === 'light'
       ? 'Light'
@@ -170,7 +171,7 @@ export function TopBar() {
           </button>
         ) : null}
 
-        {canGoBack && (
+        {showBackButton && (
           <button
             type="button"
             onClick={goBack}

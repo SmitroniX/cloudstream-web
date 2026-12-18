@@ -4,6 +4,7 @@
 compile_error!("Release builds must enable --features custom-protocol so the UI is embedded.");
 
 mod commands;
+mod metadata;
 mod native_player;
 mod player;
 mod runtime_extract;
@@ -104,6 +105,10 @@ fn main() {
             commands::native_player_close,
             commands::set_window_fullscreen,
             commands::is_window_fullscreen,
+            commands::set_window_popup_mode,
+            commands::start_window_drag,
+            commands::enrich_media_metadata,
+            commands::get_actor_bio,
             commands::list_library,
             commands::upsert_library_item,
             commands::remove_library_item,

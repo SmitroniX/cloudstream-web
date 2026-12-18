@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft,
   Bookmark,
   Cast,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Download,
@@ -27,7 +29,10 @@ import { StreamExtractorModal } from '../components/StreamExtractorModal';
 import { useApp } from '../context/AppContext';
 import { useWatchTogether } from '../context/WatchTogetherContext';
 import type {
+  ActorBioResult,
   DetectedPlayer,
+  EnrichedActor,
+  EnrichedMediaMetadata,
   Episode,
   LibraryStatus,
   MediaDetails,
@@ -54,6 +59,165 @@ const BOOKMARK_STATUSES: LibraryStatus[] = [
   'dropped',
 ];
 
+function extractImdbId(externalIds?: Record<string, string>): string | undefined {
+  if (!externalIds) return undefined;
+  for (const [key, val] of Object.entries(externalIds)) {
+    const trimmed = val.trim();
+    if (!trimmed) continue;
+    const lowerKey = key.toLowerCase();
+    if (lowerKey === 'imdb' || lowerKey === 'imdbid' || /^tt\d+$/i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return undefined;
+}
+
+function formatCharacterRole(role?: string | null): string | null {
+  if (!role) return null;
+  const cleaned = role.trim().replace(/^as\s+/i, '').trim();
+  return cleaned || null;
+}
+
+function getInitials(name: string): string {
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() ?? '')
+      .join('') || '?'
+  );
+}
+
+interface HorizontalShelfProps {
+  title: string;
+  count?: number;
+  icon?: ReactNode;
+  itemCount: number;
+  gapClass?: string;
+  children: ReactNode;
+}
+
+function HorizontalShelf({
+  title,
+  count,
+  icon,
+  itemCount,
+  gapClass = 'gap-4',
+  children,
+}: HorizontalShelfProps) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const updateScrollState = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const { scrollLeft, scrollWidth, clientWidth } = el;
+    setCanScrollLeft(scrollLeft > 2);
+    setCanScrollRight(scrollLeft + clientWidth < scrollWidth - 2);
+  }, []);
+
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(updateScrollState);
+    const el = scrollerRef.current;
+    const observer =
+      typeof ResizeObserver !== 'undefined' && el
+        ? new ResizeObserver(updateScrollState)
+        : null;
+    if (el && observer) {
+      observer.observe(el);
+    }
+    window.addEventListener('resize', updateScrollState);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer?.disconnect();
+      window.removeEventListener('resize', updateScrollState);
+    };
+  }, [itemCount, updateScrollState]);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      if (e.deltaY === 0) return;
+
+      const scale = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? el.clientWidth : 1;
+      const delta = e.deltaY * scale;
+      const atLeft = el.scrollLeft <= 1;
+      const atRight = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1;
+      if ((delta < 0 && atLeft) || (delta > 0 && atRight)) {
+        return;
+      }
+      e.preventDefault();
+      el.scrollBy({
+        left: delta,
+        behavior: Math.abs(delta) >= 50 ? 'smooth' : 'auto',
+      });
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
+
+  const scrollByStep = (direction: -1 | 1) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const step = Math.max(200, Math.round(el.clientWidth * 0.75));
+    el.scrollBy({ left: direction * step, behavior: 'smooth' });
+  };
+
+  const hasOverflow = canScrollLeft || canScrollRight;
+
+  return (
+    <section>
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          {icon}
+          <h2 className="text-lg font-semibold text-white">
+            {title}
+            {count != null ? ` (${count})` : ''}
+          </h2>
+        </div>
+
+        {hasOverflow && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!canScrollLeft}
+              onClick={() => scrollByStep(-1)}
+              aria-label={`Scroll ${title} left`}
+              title="Scroll left"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-[var(--bg-control)] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-control-hover)] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-[var(--bg-control)]"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled={!canScrollRight}
+              onClick={() => scrollByStep(1)}
+              aria-label={`Scroll ${title} right`}
+              title="Scroll right"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-[var(--bg-control)] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-control-hover)] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-[var(--bg-control)]"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div
+        ref={scrollerRef}
+        onScroll={updateScrollState}
+        className={`flex ${gapClass} overflow-x-auto scroll-smooth pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden`}
+      >
+        {children}
+      </div>
+    </section>
+  );
+}
+
 export function DetailsPage({ apiName, url }: DetailsPageProps) {
   const {
     closeMediaDetails,
@@ -68,6 +232,7 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
   const wt = useWatchTogether();
 
   const [details, setDetails] = useState<MediaDetails | null>(null);
+  const [enriched, setEnriched] = useState<EnrichedMediaMetadata | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
@@ -75,6 +240,18 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
   const [fallbackRecs, setFallbackRecs] = useState<SearchItem[]>([]);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
+
+  // Actor Bio modal state
+  const [selectedActor, setSelectedActor] = useState<{
+    name: string;
+    role: string | null;
+    imageUrl: string | null;
+  } | null>(null);
+  const [actorBio, setActorBio] = useState<ActorBioResult | null>(null);
+  const [actorBioLoading, setActorBioLoading] = useState(false);
+  const [actorBioError, setActorBioError] = useState<string | null>(null);
+  const actorBioReqRef = useRef(0);
+  const actorBioCacheRef = useRef<Map<string, ActorBioResult>>(new Map());
 
   // Cast To modal state
   const [castModalOpen, setCastModalOpen] = useState(false);
@@ -101,6 +278,12 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
     let active = true;
     setLoading(true);
     setError(null);
+    setEnriched(null);
+    actorBioReqRef.current += 1;
+    setSelectedActor(null);
+    setActorBio(null);
+    setActorBioError(null);
+    setActorBioLoading(false);
 
     api
       .getMediaDetails(apiName, url)
@@ -146,6 +329,95 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
     };
   }, [apiName, url]);
 
+  useEffect(() => {
+    if (!details) return;
+    let active = true;
+
+    const existingActors = Array.from(
+      new Set(
+        [
+          ...details.actors,
+          ...(details.actorProfiles?.map((a) => a.name) ?? []),
+        ]
+          .map((n) => n.trim())
+          .filter(Boolean),
+      ),
+    );
+    const imdbId = extractImdbId(details.externalIds);
+
+    api
+      .enrichMediaMetadata({
+        title: details.name,
+        year: details.year ?? undefined,
+        tvType: details.tvType || undefined,
+        existingActors,
+        imdbId,
+      })
+      .then((meta) => {
+        if (active) setEnriched(meta);
+      })
+      .catch(() => {
+        // Fail-soft: metadata enrichment is background-only
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [details]);
+
+  const closeActorBio = useCallback(() => {
+    actorBioReqRef.current += 1;
+    setSelectedActor(null);
+    setActorBio(null);
+    setActorBioError(null);
+    setActorBioLoading(false);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedActor) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeActorBio();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedActor, closeActorBio]);
+
+  const handleOpenActorBio = async (actor: {
+    name: string;
+    role: string | null;
+    imageUrl: string | null;
+  }) => {
+    const reqId = ++actorBioReqRef.current;
+    setSelectedActor(actor);
+    setActorBioError(null);
+
+    const cacheKey = actor.name.trim().toLowerCase();
+    const cached = actorBioCacheRef.current.get(cacheKey);
+    if (cached) {
+      setActorBio(cached);
+      setActorBioLoading(false);
+      return;
+    }
+
+    setActorBio(null);
+    setActorBioLoading(true);
+    try {
+      const res = await api.getActorBio(actor.name);
+      if (actorBioReqRef.current !== reqId) return;
+      actorBioCacheRef.current.set(cacheKey, res);
+      setActorBio(res);
+    } catch (err) {
+      if (actorBioReqRef.current !== reqId) return;
+      setActorBioError(extractErrorMessage(err));
+    } finally {
+      if (actorBioReqRef.current === reqId) {
+        setActorBioLoading(false);
+      }
+    }
+  };
+
   const libraryEntry = useMemo(
     () => library.find((item) => item.apiName === apiName && item.url === url),
     [library, apiName, url],
@@ -153,15 +425,56 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
 
   const actorCards = useMemo(() => {
     if (!details) return [];
-    if (details.actorProfiles && details.actorProfiles.length > 0) {
-      return details.actorProfiles;
+
+    const enrichedByName = new Map<string, EnrichedActor>();
+    for (const ea of enriched?.actors ?? []) {
+      const key = ea.name.trim().toLowerCase();
+      if (key && !enrichedByName.has(key)) {
+        enrichedByName.set(key, ea);
+      }
     }
-    return details.actors.map((name) => ({
-      name,
-      imageUrl: null,
-      role: null,
-    }));
-  }, [details]);
+
+    const merged: Array<{
+      name: string;
+      imageUrl: string | null;
+      role: string | null;
+    }> = [];
+    const seen = new Set<string>();
+
+    const pushActor = (
+      name: string,
+      providerImageUrl?: string | null,
+      providerRole?: string | null,
+    ) => {
+      const cleanName = name.trim();
+      if (!cleanName) return;
+      const key = cleanName.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+
+      const match = enrichedByName.get(key);
+      merged.push({
+        name: cleanName,
+        imageUrl: providerImageUrl || match?.imageUrl || null,
+        role:
+          formatCharacterRole(providerRole) ??
+          formatCharacterRole(match?.role) ??
+          null,
+      });
+    };
+
+    for (const prof of details.actorProfiles ?? []) {
+      pushActor(prof.name, prof.imageUrl, prof.role);
+    }
+    for (const name of details.actors) {
+      pushActor(name);
+    }
+    for (const ea of enriched?.actors ?? []) {
+      pushActor(ea.name, ea.imageUrl, ea.role);
+    }
+
+    return merged;
+  }, [details, enriched]);
 
   const displayedRecommendations = useMemo(() => {
     if (!details) return [];
@@ -419,13 +732,37 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
         : undefined)
     : undefined;
 
+  const hasProviderRating = details.rating != null && details.rating > 0;
+  const parsedEnrichedRating = enriched?.rating
+    ? Number.parseFloat(enriched.rating)
+    : Number.NaN;
+  const displayRating = hasProviderRating
+    ? details.rating!.toFixed(1)
+    : Number.isFinite(parsedEnrichedRating) && parsedEnrichedRating > 0
+      ? parsedEnrichedRating.toFixed(1)
+      : null;
+
+  const hasProviderDuration =
+    details.durationMinutes != null && details.durationMinutes > 0;
+  const displayDuration = hasProviderDuration
+    ? details.durationMinutes!
+    : enriched?.duration != null && enriched.duration > 0
+      ? enriched.duration
+      : null;
+
+  const displayTags =
+    details.tags.length > 0 ? details.tags : (enriched?.genres ?? []);
+  const displayPlot = details.plot || enriched?.description || null;
+  const displayBackdrop =
+    details.backgroundPosterUrl ?? enriched?.backdropUrl ?? details.posterUrl;
+
   return (
     <div className="relative h-full overflow-y-auto">
       {/* Full-bleed blurred backdrop */}
       <div className="relative min-h-[340px] border-b border-white/[0.07]">
         <div className="absolute inset-0 overflow-hidden">
           <ProxiedImage
-            src={details.backgroundPosterUrl ?? details.posterUrl}
+            src={displayBackdrop}
             alt={details.name}
             className="h-full w-full object-cover opacity-30 blur-md scale-105"
           />
@@ -471,16 +808,16 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                     {details.contentRating}
                   </span>
                 )}
-                {details.rating != null && details.rating > 0 && (
+                {displayRating && (
                   <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2.5 py-0.5 font-medium text-amber-400">
                     <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                    {details.rating.toFixed(1)}
+                    {displayRating}
                   </span>
                 )}
-                {details.durationMinutes != null && details.durationMinutes > 0 && (
+                {displayDuration != null && (
                   <span className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-control)] px-2.5 py-0.5 text-[var(--text-secondary)]">
                     <Clock className="h-3 w-3" />
-                    {details.durationMinutes} min
+                    {displayDuration} min
                   </span>
                 )}
                 {Object.entries(details.externalIds || {}).map(([idKey, idVal]) => (
@@ -497,12 +834,12 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                 {details.name}
               </h1>
 
-              {details.tags.length > 0 && (
+              {displayTags.length > 0 && (
                 <div className="mt-3 flex flex-wrap items-center gap-1.5">
                   <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                     Genres:
                   </span>
-                  {details.tags.map((tag) => (
+                  {displayTags.map((tag) => (
                     <button
                       key={tag}
                       type="button"
@@ -519,10 +856,27 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                 </div>
               )}
 
-              {details.plot && (
+              {displayPlot && (
                 <p className="mt-4 max-w-3xl text-sm leading-relaxed text-[var(--text-secondary)]">
-                  {details.plot}
+                  {displayPlot}
                 </p>
+              )}
+
+              {(enriched?.director || enriched?.writer) && (
+                <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-[var(--text-secondary)]">
+                  {enriched.director && (
+                    <span>
+                      <span className="font-semibold text-[var(--text-muted)]">Director: </span>
+                      <span className="text-[var(--text-primary)]">{enriched.director}</span>
+                    </span>
+                  )}
+                  {enriched.writer && (
+                    <span>
+                      <span className="font-semibold text-[var(--text-muted)]">Writer: </span>
+                      <span className="text-[var(--text-primary)]">{enriched.writer}</span>
+                    </span>
+                  )}
+                </div>
               )}
 
               {/* Actions */}
@@ -762,50 +1116,52 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
       {/* Cast, Episodes & Recommendations */}
       <div className="mx-auto max-w-6xl px-6 py-7 space-y-10">
         {actorCards.length > 0 && (
-          <section>
-            <div className="mb-3 flex items-center gap-2">
-              <Users className="h-4 w-4 text-[var(--accent-brand)]" />
-              <h2 className="text-lg font-semibold text-white">
-                Cast & Crew ({actorCards.length})
-              </h2>
-            </div>
-            <div className="no-scrollbar flex gap-3 overflow-x-auto pb-2">
-              {actorCards.map((actor, idx) => {
-                const initials = actor.name
-                  .split(/\s+/)
-                  .slice(0, 2)
-                  .map((part) => part[0]?.toUpperCase() ?? '')
-                  .join('');
-                return (
-                  <div
-                    key={`${actor.name}-${idx}`}
-                    className="flex w-36 shrink-0 flex-col items-center rounded-2xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3 text-center"
-                  >
-                    <div className="mb-2 h-14 w-14 overflow-hidden rounded-full bg-[var(--bg-control)] ring-1 ring-white/10">
-                      <ProxiedImage
-                        src={actor.imageUrl}
-                        alt={actor.name}
-                        fallback={
-                          <span className="flex h-full w-full items-center justify-center text-xs font-bold text-[var(--accent-brand)]">
-                            {initials || '?'}
-                          </span>
-                        }
-                        className="h-full w-full object-cover"
-                      />
-                    </div>
-                    <p className="line-clamp-1 w-full text-xs font-semibold text-[var(--text-primary)]">
-                      {actor.name}
-                    </p>
-                    {actor.role && (
-                      <p className="mt-0.5 line-clamp-1 w-full text-[11px] text-[var(--text-secondary)]">
-                        {actor.role}
-                      </p>
-                    )}
+          <HorizontalShelf
+            title="Cast & Crew"
+            count={actorCards.length}
+            icon={<Users className="h-4 w-4 text-[var(--accent-brand)]" />}
+            itemCount={actorCards.length}
+            gapClass="gap-3"
+          >
+            {actorCards.map((actor, idx) => {
+              const initials = getInitials(actor.name);
+              return (
+                <button
+                  key={`${actor.name}-${idx}`}
+                  type="button"
+                  onClick={() => handleOpenActorBio(actor)}
+                  title={
+                    actor.role
+                      ? `${actor.name} as ${actor.role} — Click for bio`
+                      : `${actor.name} — Click for bio`
+                  }
+                  className="group flex w-36 shrink-0 cursor-pointer flex-col items-center rounded-2xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-3 text-center transition-all hover:border-[var(--accent-brand)]/50 hover:bg-[var(--bg-control)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
+                >
+                  <div className="mb-2 h-14 w-14 overflow-hidden rounded-full bg-[var(--bg-control)] ring-1 ring-white/10 transition-transform group-hover:scale-105">
+                    <ProxiedImage
+                      key={actor.imageUrl ?? 'no-img'}
+                      src={actor.imageUrl}
+                      alt={actor.name}
+                      fallback={
+                        <span className="flex h-full w-full items-center justify-center text-xs font-bold text-[var(--accent-brand)]">
+                          {initials}
+                        </span>
+                      }
+                      className="h-full w-full object-cover"
+                    />
                   </div>
-                );
-              })}
-            </div>
-          </section>
+                  <p className="line-clamp-1 w-full text-xs font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent-brand)]">
+                    {actor.name}
+                  </p>
+                  {actor.role && (
+                    <p className="mt-0.5 line-clamp-2 w-full text-[11px] leading-tight text-[var(--text-secondary)]">
+                      as {actor.role}
+                    </p>
+                  )}
+                </button>
+              );
+            })}
+          </HorizontalShelf>
         )}
         {details.episodes.length > 0 && (
           <section>
@@ -913,21 +1269,20 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
         )}
 
         {displayedRecommendations.length > 0 && (
-          <section>
-            <h2 className="mb-3 text-lg font-semibold text-white">
-              {details.recommendations.length > 0 ? 'Recommended' : 'More Like This'}
-            </h2>
-            <div className="flex gap-4 overflow-x-auto pb-2">
-              {displayedRecommendations.map((rec, idx) => (
-                <MediaCard
-                  key={`${rec.url}-${idx}`}
-                  item={rec}
-                  compact
-                  onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
-                />
-              ))}
-            </div>
-          </section>
+          <HorizontalShelf
+            title={details.recommendations.length > 0 ? 'Recommended' : 'More Like This'}
+            itemCount={displayedRecommendations.length}
+            gapClass="gap-4"
+          >
+            {displayedRecommendations.map((rec, idx) => (
+              <MediaCard
+                key={`${rec.url}-${idx}`}
+                item={rec}
+                compact
+                onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
+              />
+            ))}
+          </HorizontalShelf>
         )}
       </div>
 
@@ -1053,6 +1408,104 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
                   )}
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {selectedActor && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="actor-bio-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeActorBio();
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-white/10 bg-[var(--bg-sidebar)] shadow-2xl">
+            <div className="flex items-start justify-between gap-4 border-b border-white/[0.06] px-6 py-5">
+              <div className="flex min-w-0 items-center gap-4">
+                <div className="h-16 w-16 shrink-0 overflow-hidden rounded-2xl bg-[var(--bg-control)] ring-1 ring-white/10">
+                  <ProxiedImage
+                    key={actorBio?.imageUrl ?? selectedActor.imageUrl ?? 'bio-no-img'}
+                    src={actorBio?.imageUrl ?? selectedActor.imageUrl}
+                    alt={actorBio?.name || selectedActor.name}
+                    fallback={
+                      <span className="flex h-full w-full items-center justify-center text-base font-bold text-[var(--accent-brand)]">
+                        {getInitials(actorBio?.name || selectedActor.name)}
+                      </span>
+                    }
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="actor-bio-title"
+                    className="truncate text-lg font-bold text-[var(--text-primary)]"
+                  >
+                    {actorBio?.name || selectedActor.name}
+                  </h2>
+                  {selectedActor.role && (
+                    <p className="mt-0.5 text-xs font-medium text-[var(--accent-brand)]">
+                      as {selectedActor.role}{' '}
+                      <span className="font-normal text-[var(--text-muted)]">
+                        in {details.name}
+                      </span>
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeActorBio}
+                aria-label="Close actor bio"
+                className="shrink-0 rounded-full p-1.5 text-[var(--text-secondary)] hover:bg-white/[0.08] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+              {actorBioLoading ? (
+                <div className="flex flex-col items-center justify-center py-10 text-[var(--text-secondary)]">
+                  <Loader2 className="mb-3 h-6 w-6 animate-spin text-[var(--accent-brand)]" />
+                  <p className="text-xs">Fetching actor biography...</p>
+                </div>
+              ) : actorBioError ? (
+                <div className="rounded-2xl border border-red-500/25 bg-red-500/10 p-4 text-xs text-red-300">
+                  {actorBioError}
+                </div>
+              ) : actorBio?.summary ? (
+                <p className="whitespace-pre-line text-sm leading-relaxed text-[var(--text-secondary)]">
+                  {actorBio.summary}
+                </p>
+              ) : (
+                <p className="text-sm text-[var(--text-muted)]">
+                  No Wikipedia biography summary is available for this actor.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 border-t border-white/[0.06] px-6 py-3.5">
+              {actorBio?.pageUrl && (
+                <a
+                  href={actorBio.pageUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-brand)] px-4 py-2 text-xs font-semibold text-[#14171C] transition-colors hover:bg-[var(--accent-brand-hover)]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Wikipedia
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={closeActorBio}
+                className="rounded-full border border-white/10 bg-[var(--bg-control)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-control-hover)]"
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>

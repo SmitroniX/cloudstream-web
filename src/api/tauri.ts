@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
   DEFAULT_APP_SETTINGS,
+  type ActorBioResult,
   type AppSettings,
   type BackupBundle,
   type DetectedPlayer,
   type DownloadTask,
+  type EnrichedMediaMetadata,
   type HomePageResponse,
   type InstalledPlugin,
   type LibraryItem,
@@ -341,6 +343,42 @@ export async function setWindowFullscreen(fullscreen: boolean): Promise<void> {
 export async function isWindowFullscreen(): Promise<boolean> {
   if (!isTauriEnv()) return false;
   return call<boolean>('is_window_fullscreen');
+}
+
+export async function setWindowPopupMode(enabled: boolean): Promise<boolean> {
+  if (!isTauriEnv()) return enabled;
+  return call<boolean>('set_window_popup_mode', { enabled });
+}
+
+export async function startWindowDrag(): Promise<void> {
+  if (!isTauriEnv()) return;
+  return call<void>('start_window_drag');
+}
+
+export async function enrichMediaMetadata(params: {
+  title: string;
+  year?: number;
+  tvType?: string;
+  existingActors?: string[];
+  imdbId?: string;
+}): Promise<EnrichedMediaMetadata> {
+  if (!isTauriEnv()) {
+    return { actors: [], genres: [] };
+  }
+  return call<EnrichedMediaMetadata>('enrich_media_metadata', {
+    title: params.title,
+    year: params.year ?? null,
+    tvType: params.tvType ?? null,
+    existingActors: params.existingActors ?? null,
+    imdbId: params.imdbId ?? null,
+  });
+}
+
+export async function getActorBio(name: string): Promise<ActorBioResult> {
+  if (!isTauriEnv()) {
+    return { name };
+  }
+  return call<ActorBioResult>('get_actor_bio', { name });
 }
 
 const imageProxyCache = new Map<string, string>();

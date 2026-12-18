@@ -16,10 +16,20 @@ use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+use crate::metadata::MetadataCache;
 use crate::native_player::NativePlayerController;
 use crate::runtime_extract::{self, ExtractedRuntime};
 
-const DEFAULT_HTTP_USER_AGENT: &str = "CloudStreamDesktop/0.2.5";
+const DEFAULT_HTTP_USER_AGENT: &str = "CloudStreamDesktop/0.2.6";
+
+/// Saved desktop window geometry for cleanly restoring from floating popup overlay mode.
+#[derive(Debug, Clone, Default)]
+pub struct PopupWindowState {
+    pub active: bool,
+    pub prev_size: Option<tauri::PhysicalSize<u32>>,
+    pub prev_position: Option<tauri::PhysicalPosition<i32>>,
+    pub was_maximized: bool,
+}
 
 /// Startup progress state exposed to the frontend via `get_runtime_boot_state`
 /// and `"runtime-status"` events.
@@ -49,6 +59,8 @@ pub struct AppState {
     pub boot_state: std::sync::Mutex<RuntimeBootState>,
     pub extracted_runtime: std::sync::Mutex<Option<ExtractedRuntime>>,
     pub native_player: Arc<NativePlayerController>,
+    pub popup_mode: std::sync::Mutex<PopupWindowState>,
+    pub metadata_cache: MetadataCache,
 }
 
 impl AppState {
@@ -116,6 +128,8 @@ impl AppState {
             }),
             extracted_runtime: std::sync::Mutex::new(None),
             native_player: Arc::new(NativePlayerController::new()),
+            popup_mode: std::sync::Mutex::new(PopupWindowState::default()),
+            metadata_cache: MetadataCache::new(),
         })
     }
 

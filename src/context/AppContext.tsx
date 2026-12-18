@@ -141,6 +141,7 @@ interface NavHistoryEntry {
 }
 
 const ACTIVE_PROVIDER_STORAGE_KEY = 'cs_active_provider';
+const V026_DEFAULTS_MIGRATED_KEY = 'cs_v026_defaults_applied';
 
 const VALID_UI_LAYOUTS: ReadonlySet<UiLayout> = new Set([
   'serivia',
@@ -153,7 +154,7 @@ function normalizeUiLayout(layout?: string | null): UiLayout {
   if (layout && VALID_UI_LAYOUTS.has(layout as UiLayout)) {
     return layout as UiLayout;
   }
-  return 'serivia';
+  return 'bento';
 }
 
 function readStoredActiveProvider(): string {
@@ -554,18 +555,47 @@ export function AppProvider({ children }: { children: ReactNode }) {
     api
       .getSettings()
       .then((loaded) => {
+        let resolvedLoaded = loaded;
+        let needsMigrationSave = false;
+        try {
+          if (localStorage.getItem(V026_DEFAULTS_MIGRATED_KEY) !== '1') {
+            const migratedLayout: UiLayout = 'bento';
+            const migratedRotateSecs =
+              loaded.heroAutoRotateSecs === 8 || !loaded.heroAutoRotateSecs
+                ? 3
+                : loaded.heroAutoRotateSecs;
+            if (
+              loaded.uiLayout !== migratedLayout ||
+              loaded.heroAutoRotateSecs !== migratedRotateSecs
+            ) {
+              resolvedLoaded = {
+                ...loaded,
+                uiLayout: migratedLayout,
+                heroAutoRotateSecs: migratedRotateSecs,
+              };
+              needsMigrationSave = true;
+            }
+            localStorage.setItem(V026_DEFAULTS_MIGRATED_KEY, '1');
+          }
+        } catch {
+          // ignore storage errors
+        }
+
         if (userPickedProviderRef.current) {
           const picked = preferredProviderRef.current;
           const merged: AppSettings = {
-            ...loaded,
-            lastActiveProvider: picked || loaded.lastActiveProvider || null,
+            ...resolvedLoaded,
+            lastActiveProvider: picked || resolvedLoaded.lastActiveProvider || null,
           };
           settingsRef.current = merged;
           setSettings(merged);
+          if (needsMigrationSave) {
+            api.saveSettings(merged).catch(() => {});
+          }
         } else {
-          settingsRef.current = loaded;
-          setSettings(loaded);
-          const persistedProvider = loaded.lastActiveProvider?.trim();
+          settingsRef.current = resolvedLoaded;
+          setSettings(resolvedLoaded);
+          const persistedProvider = resolvedLoaded.lastActiveProvider?.trim();
           if (persistedProvider) {
             preferredProviderRef.current = persistedProvider;
             writeStoredActiveProvider(persistedProvider);
@@ -573,11 +603,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
               setActiveProviderState(persistedProvider);
             }
           }
+          if (needsMigrationSave) {
+            api.saveSettings(resolvedLoaded).catch(() => {});
+          }
         }
         if (!startupAppliedRef.current) {
           startupAppliedRef.current = true;
-          if (!deepLinkPendingRef.current && loaded.startupTab) {
-            setActiveTabState(loaded.startupTab);
+          if (!deepLinkPendingRef.current && resolvedLoaded.startupTab) {
+            setActiveTabState(resolvedLoaded.startupTab);
           }
         }
       })
@@ -714,6 +747,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const goBack = useCallback(() => {
+    if (activeTabRef.current === 'home' && !selectedMediaRef.current) {
+      return;
+    }
     setHistory((prev) => {
       if (prev.length === 0) {
         setSelectedMediaState(null);
@@ -814,7 +850,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       value={{
         activeTab,
         setActiveTab,
-        canGoBack: history.length > 0 || selectedMedia !== null,
+        canGoBack:
+          (history.length > 0 || selectedMedia !== null) &&
+          !(activeTab === 'home' && !selectedMedia),
         goBack,
         providers,
         activeProvider,

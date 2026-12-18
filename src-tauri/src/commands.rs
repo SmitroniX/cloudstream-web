@@ -4,10 +4,10 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use cs_core::models::{
-    AppSettings, BackupBundle, DetectedPlayer, DownloadTask, HomePageResponse, InstalledPlugin,
-    LibraryItem, LoadLinksResult, MediaDetails, PluginSettings, ProviderInfo, RepoPreview,
-    RepositoryConfig, RuntimeStatus, SearchItem, SitePlugin, StorageStats, SuggestedRepo,
-    WatchProgress,
+    ActorBioResult, AppSettings, BackupBundle, DetectedPlayer, DownloadTask, EnrichedMediaMetadata,
+    HomePageResponse, InstalledPlugin, LibraryItem, LoadLinksResult, MediaDetails, PluginSettings,
+    ProviderInfo, RepoPreview, RepositoryConfig, RuntimeStatus, SearchItem, SitePlugin,
+    StorageStats, SuggestedRepo, WatchProgress,
 };
 use cs_core::repo::RepoManager;
 use cs_proxy::{StreamMediaInfo, WatchTogetherHostInfo};
@@ -16,9 +16,10 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::task::JoinSet;
 use tracing::warn;
 
+use crate::metadata;
 use crate::native_player::{NativePlayerAvailability, NativePlayerOpenRequest};
 use crate::player;
-use crate::state::{AppState, RuntimeBootState};
+use crate::state::{AppState, PopupWindowState, RuntimeBootState};
 use crate::updater::{self, UpdateCheckResult};
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -623,6 +624,131 @@ pub fn set_window_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> 
 #[tauri::command]
 pub fn is_window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
     window.is_fullscreen().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn set_window_popup_mode(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    if enabled {
+        {
+            let mut guard = state
+                .popup_mode
+                .lock()
+                .map_err(|e| format!("Popup state lock poisoned: {e}"))?;
+            if !guard.active {
+                guard.was_maximized = window.is_maximized().unwrap_or(false);
+                guard.prev_size = window.outer_size().ok();
+                guard.prev_position = window.outer_position().ok();
+                guard.active = true;
+            }
+        }
+
+        if window.is_fullscreen().unwrap_or(false) {
+            window.set_fullscreen(false).map_err(err_str)?;
+        }
+        if window.is_maximized().unwrap_or(false) {
+            window.unmaximize().map_err(err_str)?;
+        }
+
+        window
+            .set_min_size(Some(tauri::LogicalSize::new(320.0, 180.0)))
+            .map_err(err_str)?;
+        window.set_decorations(false).map_err(err_str)?;
+        window.set_always_on_top(true).map_err(err_str)?;
+        window
+            .set_size(tauri::LogicalSize::new(480.0, 270.0))
+            .map_err(err_str)?;
+
+        let monitor = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| window.primary_monitor().ok().flatten());
+        if let Some(monitor) = monitor {
+            let scale = monitor.scale_factor();
+            let work = monitor.work_area();
+            let popup_w = (480.0 * scale).round() as i32;
+            let popup_h = (270.0 * scale).round() as i32;
+            let margin = (24.0 * scale).round() as i32;
+            let x = (work.position.x + (work.size.width as i32) - popup_w - margin)
+                .max(work.position.x);
+            let y = (work.position.y + (work.size.height as i32) - popup_h - margin)
+                .max(work.position.y);
+            let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+
+        Ok(true)
+    } else {
+        let saved = {
+            let mut guard = state
+                .popup_mode
+                .lock()
+                .map_err(|e| format!("Popup state lock poisoned: {e}"))?;
+            let prev = guard.clone();
+            *guard = PopupWindowState::default();
+            prev
+        };
+
+        window.set_decorations(true).map_err(err_str)?;
+        window.set_always_on_top(false).map_err(err_str)?;
+        window
+            .set_min_size(Some(tauri::LogicalSize::new(960.0, 640.0)))
+            .map_err(err_str)?;
+
+        if saved.active {
+            if let Some(size) = saved.prev_size {
+                let _ = window.set_size(size);
+            }
+            if let Some(pos) = saved.prev_position {
+                let _ = window.set_position(pos);
+            }
+            if saved.was_maximized {
+                let _ = window.maximize();
+            }
+        }
+
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub fn start_window_drag(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn enrich_media_metadata(
+    state: State<'_, AppState>,
+    title: String,
+    year: Option<i32>,
+    tv_type: Option<String>,
+    existing_actors: Option<Vec<String>>,
+    imdb_id: Option<String>,
+) -> Result<EnrichedMediaMetadata, String> {
+    let client = state.http_client();
+    let actors = existing_actors.unwrap_or_default();
+    Ok(metadata::enrich_media_metadata_cached(
+        &client,
+        &state.metadata_cache,
+        &title,
+        year,
+        tv_type.as_deref(),
+        &actors,
+        imdb_id.as_deref(),
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn get_actor_bio(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<ActorBioResult, String> {
+    let client = state.http_client();
+    metadata::get_actor_bio_cached(&client, &state.metadata_cache, &name).await
 }
 
 #[tauri::command]
