@@ -93,9 +93,13 @@ jobs:
           rm -rf target/runtime-stage src-tauri/resources/jre src-tauri/resources/cs3-runtime-all.jar src-tauri/embedded-runtime.zip
           mkdir -p target/runtime-stage
           "$JAVA_HOME/bin/jlink" \
-            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported \
+            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,java.instrument,jdk.crypto.ec,jdk.dynalink,jdk.unsupported,jdk.zipfs \
             --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
             --output target/runtime-stage/jre
+          if ! target/runtime-stage/jre/bin/java --list-modules | grep -Eq '^jdk\.zipfs(@|$)'; then
+            echo "Error: Staged Linux JRE is missing required module 'jdk.zipfs'." >&2
+            exit 1
+          fi
           cp cs3-runtime/build/libs/cs3-runtime-all.jar target/runtime-stage/cs3-runtime-all.jar
           (cd target/runtime-stage && zip -qr -9 ../../src-tauri/embedded-runtime.zip .)
 
@@ -156,9 +160,19 @@ jobs:
           }
 
           & "$env:JAVA_HOME\bin\jlink.exe" `
-            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported `
+            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,java.instrument,jdk.crypto.ec,jdk.dynalink,jdk.unsupported,jdk.zipfs `
             --strip-debug --no-man-pages --no-header-files --compress=zip-6 `
             --output target/runtime-stage/jre
+          if ($LASTEXITCODE -ne 0) {
+            throw "jlink.exe failed with exit code $LASTEXITCODE"
+          }
+          $listedModules = & target/runtime-stage/jre/bin/java.exe --list-modules
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to list modules from staged Windows JRE (exit code $LASTEXITCODE)"
+          }
+          if (-not ($listedModules | Where-Object { $_ -match '^jdk\.zipfs(@|$)' })) {
+            throw "Staged Windows JRE is missing required module 'jdk.zipfs'. Listed modules: $($listedModules -join ', ')"
+          }
           Copy-Item -Force cs3-runtime/build/libs/cs3-runtime-all.jar target/runtime-stage/cs3-runtime-all.jar
           Copy-Item -Force $nativeDll target/runtime-stage/libmpv-2.dll
           Add-Type -AssemblyName System.IO.Compression.FileSystem

@@ -2,6 +2,12 @@
 
 All notable changes to **CloudStream Desktop** are documented in this file.
 
+## [0.2.7] - 2026-12-18
+
+### Homescreen Hero Banner Fix & Bundled JRE `jdk.zipfs` Support (`#1`)
+- **Fixed Homescreen Hero Banner Displaying Only Blur (`src/pages/HomePage.tsx`):** Added `absolute inset-0 pointer-events-none select-none` positioning to backdrop `<img>` elements in `HeroEditorialArtwork` (`backdrop-only` and `dock-stage` variants) so title metadata, CTA buttons, and the sharp portrait poster card layer cleanly inside the hero frame rather than being pushed out of overflow bounds, ensured poster cards stay visible across screen widths, and tuned gradient scrims and dot placement.
+- **Added Missing `jdk.zipfs` (+ `java.instrument`, `jdk.dynalink`) to Bundled JRE (Fixes `#1`):** Updated `jlink --add-modules` across [build-release.ps1](scripts/build-release.ps1), [build-release.sh](scripts/build-release.sh), [release.yml](.github/workflows/release.yml), and [build.yml](.github/workflows/build.yml), and added a fail-fast `--list-modules` check asserting `jdk.zipfs` is bundled in every Windows and Linux build.
+
 ## [0.2.6] - 2026-12-18
 
 ### Editorial Bento Default, Crisp 3s Hero Slider, Enriched Cast & Floating Popup Player

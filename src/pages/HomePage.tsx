@@ -122,7 +122,7 @@ function HeroEditorialArtwork({
   if (variant === 'backdrop-only') {
     if (!resolved || failed) {
       return (
-        <div className="absolute inset-0 bg-gradient-to-br from-[#1b2230] via-[#12161f] to-[#0b0e14]" />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#1b2230] via-[#12161f] to-[#0b0e14]" />
       );
     }
     return (
@@ -134,8 +134,8 @@ function HeroEditorialArtwork({
         onError={() => setFailed(true)}
         className={
           isLandscape
-            ? 'h-full w-full object-cover object-center transition-transform duration-700'
-            : 'h-full w-full scale-125 object-cover blur-2xl opacity-55 brightness-75 saturate-125'
+            ? 'pointer-events-none absolute inset-0 h-full w-full select-none object-cover object-center transition-transform duration-700'
+            : 'pointer-events-none absolute inset-0 h-full w-full scale-125 select-none object-cover opacity-60 brightness-90 saturate-125 blur-2xl'
         }
       />
     );
@@ -147,7 +147,7 @@ function HeroEditorialArtwork({
         type="button"
         onClick={onSelect}
         title={`Open ${item.name}`}
-        className="group/poster relative hidden aspect-[2/3] h-[220px] shrink-0 overflow-hidden rounded-2xl border border-white/25 bg-black/50 shadow-[0_18px_45px_rgba(0,0,0,0.7)] transition-transform duration-300 hover:scale-[1.03] sm:block sm:h-[250px] lg:h-[290px]"
+        className="group/poster relative block aspect-[2/3] h-[200px] shrink-0 overflow-hidden rounded-2xl border border-white/25 bg-black/50 shadow-[0_18px_45px_rgba(0,0,0,0.7)] transition-transform duration-300 hover:scale-[1.03] sm:h-[245px] lg:h-[285px]"
       >
         {!resolved || failed ? (
           <div className="flex h-full w-full items-center justify-center bg-[#181c24] text-white/40">
@@ -178,15 +178,15 @@ function HeroEditorialArtwork({
           onError={() => setFailed(true)}
           className={
             isLandscape
-              ? 'h-full w-full object-cover object-center'
-              : 'h-full w-full scale-125 object-cover blur-2xl opacity-50 brightness-75 saturate-125'
+              ? 'pointer-events-none absolute inset-0 h-full w-full select-none object-cover object-center'
+              : 'pointer-events-none absolute inset-0 h-full w-full scale-125 select-none object-cover opacity-60 brightness-90 saturate-125 blur-2xl'
           }
         />
       ) : (
-        <div className="h-full w-full bg-gradient-to-br from-[#1b2230] via-[#12161f] to-[#0b0e14]" />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#1b2230] via-[#12161f] to-[#0b0e14]" />
       )}
       {!isLandscape && resolved && !failed && (
-        <div className="absolute inset-0 flex items-center justify-center p-5">
+        <div className="absolute inset-0 z-10 flex items-center justify-center p-5">
           <button
             type="button"
             onClick={onSelect}
@@ -683,13 +683,13 @@ export function HomePage() {
             />
 
             {/* Crisp editorial scrims for guaranteed dark/light-theme text legibility */}
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0B0E14]/95 via-[#0B0E14]/75 to-[#0B0E14]/35" />
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0E14]/90 via-transparent to-[#0B0E14]/45" />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0B0E14]/92 via-[#0B0E14]/65 to-[#0B0E14]/20" />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0E14]/85 via-transparent to-[#0B0E14]/30" />
 
             {/* Foreground editorial layout */}
-            <div className="relative z-10 flex h-full items-center justify-between gap-6 px-14 py-5">
+            <div className="relative z-10 flex h-full items-center justify-between gap-4 px-14 py-5 sm:gap-6">
               <div className="flex h-full min-w-0 flex-1 flex-col justify-between gap-3">
-                <div className="pr-20">
+                <div className={showDotsInside ? 'pr-24' : ''}>
                   <HeroMetaPills
                     item={slide}
                     showQualityBadges={settings.showQualityBadges}
@@ -786,7 +786,7 @@ export function HomePage() {
 
       {/* Indicator dots pill (top-right inside hero) */}
       {showDotsInside && heroSlides.length > 1 && (
-        <div className="absolute right-5 top-5 z-20 flex items-center gap-1.5 rounded-full bg-black/55 px-2.5 py-1.5 backdrop-blur-md ring-1 ring-white/15">
+        <div className="absolute right-5 top-4 z-20 flex items-center gap-1.5 rounded-full bg-black/55 px-2.5 py-1.5 backdrop-blur-md ring-1 ring-white/15">
           {heroSlides.map((slide, idx) => (
             <button
               key={`dot-${slide.url}-${idx}`}

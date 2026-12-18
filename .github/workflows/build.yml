@@ -85,7 +85,7 @@ jobs:
           rm -rf target/runtime-stage src-tauri/resources/jre src-tauri/resources/cs3-runtime-all.jar src-tauri/embedded-runtime.zip
           mkdir -p target/runtime-stage
           "$JAVA_HOME/bin/jlink" \
-            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported \
+            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,java.instrument,jdk.crypto.ec,jdk.dynalink,jdk.unsupported,jdk.zipfs \
             --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
             --output target/runtime-stage/jre
           cp cs3-runtime/build/libs/cs3-runtime-all.jar target/runtime-stage/cs3-runtime-all.jar
@@ -101,7 +101,7 @@ jobs:
           if (Test-Path src-tauri/embedded-runtime.zip) { Remove-Item -Force src-tauri/embedded-runtime.zip }
           New-Item -ItemType Directory -Force -Path target/runtime-stage | Out-Null
           & "$env:JAVA_HOME\bin\jlink.exe" `
-            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported `
+            --add-modules java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,java.instrument,jdk.crypto.ec,jdk.dynalink,jdk.unsupported,jdk.zipfs `
             --strip-debug --no-man-pages --no-header-files --compress=zip-6 `
             --output target/runtime-stage/jre
           Copy-Item -Force cs3-runtime/build/libs/cs3-runtime-all.jar target/runtime-stage/cs3-runtime-all.jar

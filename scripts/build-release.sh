@@ -70,7 +70,7 @@ echo "Using jlink: $JLINK_BIN"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
 
-JLINK_MODULES="java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,jdk.crypto.ec,jdk.unsupported"
+JLINK_MODULES="java.base,java.logging,java.xml,java.naming,java.net.http,java.sql,java.desktop,java.instrument,jdk.crypto.ec,jdk.dynalink,jdk.unsupported,jdk.zipfs"
 "$JLINK_BIN" \
   --add-modules "$JLINK_MODULES" \
   --strip-debug \
@@ -78,6 +78,11 @@ JLINK_MODULES="java.base,java.logging,java.xml,java.naming,java.net.http,java.sq
   --no-header-files \
   --compress=zip-6 \
   --output "$STAGE_JRE_DIR"
+
+if ! "$STAGE_JRE_DIR/bin/java" --list-modules | grep -Eq '^jdk\.zipfs(@|$)'; then
+  echo "Error: Staged JRE at $STAGE_JRE_DIR is missing required module 'jdk.zipfs'." >&2
+  exit 1
+fi
 
 cp -f "$SOURCE_JAR" "$STAGE_JAR"
 

@@ -235,8 +235,11 @@ $JlinkModules = @(
     "java.net.http",
     "java.sql",
     "java.desktop",
+    "java.instrument",
     "jdk.crypto.ec",
-    "jdk.unsupported"
+    "jdk.dynalink",
+    "jdk.unsupported",
+    "jdk.zipfs"
 ) -join ","
 
 & $JlinkBin `
@@ -248,6 +251,15 @@ $JlinkModules = @(
     --output $StageJreDir
 if ($LASTEXITCODE -ne 0) {
     throw "jlink failed with exit code $LASTEXITCODE"
+}
+
+$StageJavaExe = Join-Path $StageJreDir "bin\java.exe"
+$ListedModules = & $StageJavaExe --list-modules
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to list modules from staged JRE at $StageJreDir (exit code $LASTEXITCODE)"
+}
+if (-not ($ListedModules | Where-Object { $_ -match '^jdk\.zipfs(@|$)' })) {
+    throw "Staged JRE at $StageJreDir is missing required module 'jdk.zipfs'. Listed modules: $($ListedModules -join ', ')"
 }
 
 Copy-Item -Force $SourceJar $StageJar
