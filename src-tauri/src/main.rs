@@ -8,6 +8,7 @@ mod native_player;
 mod player;
 mod runtime_extract;
 mod state;
+mod updater;
 
 use state::AppState;
 use tauri::Manager;
@@ -122,6 +123,9 @@ fn main() {
             commands::import_backup,
             commands::register_protocol_handler,
             commands::take_pending_deep_link,
+            commands::get_app_version,
+            commands::check_app_update,
+            commands::download_and_install_update,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

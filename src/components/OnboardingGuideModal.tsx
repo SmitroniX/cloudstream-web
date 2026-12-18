@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { DnsProvider, ThemeName } from '../types/cloudstream';
 import { extractErrorMessage } from '../utils/format';
 
 export const GUIDE_REPLAY_EVENT = 'cs-open-onboarding-guide';
+const ONBOARDING_DONE_KEY = 'cs_onboarding_done';
 
 const TOTAL_STEPS = 3;
 
@@ -29,16 +30,41 @@ const DNS_OPTIONS: Array<{ id: DnsProvider; label: string; hint: string }> = [
 ];
 
 export function OnboardingGuideModal() {
-  const { settings, updateSettings, setThemeMode, setActiveTab, notify } = useApp();
+  const {
+    settings,
+    settingsLoaded,
+    updateSettings,
+    setThemeMode,
+    setActiveTab,
+    notify,
+  } = useApp();
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(0);
   const [busyDns, setBusyDns] = useState(false);
+  const checkedOnceRef = useRef(false);
 
   useEffect(() => {
-    if (!settings.hasCompletedOnboarding) {
-      setOpen(true);
+    if (!settingsLoaded || checkedOnceRef.current) return;
+    checkedOnceRef.current = true;
+
+    let doneLocal = false;
+    try {
+      doneLocal = localStorage.getItem(ONBOARDING_DONE_KEY) === '1';
+    } catch {
+      doneLocal = false;
     }
-  }, [settings.hasCompletedOnboarding]);
+
+    if (settings.hasCompletedOnboarding || doneLocal) {
+      try {
+        localStorage.setItem(ONBOARDING_DONE_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+      return;
+    }
+
+    setOpen(true);
+  }, [settingsLoaded, settings.hasCompletedOnboarding]);
 
   useEffect(() => {
     const onReplay = () => {
@@ -50,13 +76,16 @@ export function OnboardingGuideModal() {
   }, []);
 
   const closeAndFinish = async () => {
+    try {
+      localStorage.setItem(ONBOARDING_DONE_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
     setOpen(false);
-    if (!settings.hasCompletedOnboarding) {
-      try {
-        await updateSettings({ ...settings, hasCompletedOnboarding: true });
-      } catch {
-        // non-fatal
-      }
+    try {
+      await updateSettings({ ...settings, hasCompletedOnboarding: true });
+    } catch {
+      // non-fatal
     }
   };
 

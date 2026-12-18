@@ -2,6 +2,14 @@
 
 All notable changes to **CloudStream Desktop** are documented in this file.
 
+## [0.2.5] - 2026-12-18
+
+### One-Time Onboarding, In-App Auto-Updater, 4 Creative UI Layouts & Official Website
+- **Fixed Quick Setup Modal Repetition:** Gated auto-launch on `settingsLoaded` and persisted completion in both SQLite (`hasCompletedOnboarding`) and `localStorage` (`cs_onboarding_done`), so Quick Setup opens only on a user's true first launch (or when manually replayed from **Guide & Help**).
+- **Automatic In-App Update Checker & Installer (`updater.rs` + `UpdateModal.tsx`):** Automatically checks GitHub Releases against the running version on startup (with manual **Check for Updates** and toggle under **Settings → General**), displays release changelogs inside a clean modal with **Download & Install** (live download progress bar + detached installer launch), **Later**, and **Skip This Version**.
+- **4 Switchable Creative UI & Layout Presets:** Added **Classic Cinema** (`serivia`), **Streamline Top-Nav** (`topbar` with compact header navigation and widescreen hero), **Floating Dock** (`dock` vertical pill rail + centered hero split), and **Editorial Bento** (`bento` asymmetric hero + Continue Watching showcase), live-switchable via the TopBar **Layout** menu or wireframe cards in **Settings → Appearance & Layout**.
+- **Official Static Website (`website/` + GitHub Pages):** Built the CloudStream Desktop landing & documentation site (`https://hehewhy321-afk.github.io/cloudstream-desktop/`) featuring live GitHub stars and release download counts, OS-aware downloads, Windows & Linux installation guides, repository links (`cloudstreamrepo.com`, `cloudstreamrepos.com`, CloudStream Extensions Wiki), FAQ accordion, and `.github/workflows/pages.yml` deployment.
+
 ## [0.2.4] - 2026-12-16
 
 ### Embedded Native 4K Player (`libmpv`), Native Fullscreen & Instant Stream Start

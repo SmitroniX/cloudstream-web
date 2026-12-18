@@ -5,6 +5,7 @@ import { OnboardingGuideModal } from './components/OnboardingGuideModal';
 import { Sidebar } from './components/Sidebar';
 import { StreamExtractorModal } from './components/StreamExtractorModal';
 import { TopBar } from './components/TopBar';
+import { UpdateModal } from './components/UpdateModal';
 import { VideoPlayer } from './components/VideoPlayer';
 import { AppProvider, useApp } from './context/AppContext';
 import { WatchTogetherProvider } from './context/WatchTogetherContext';
@@ -67,6 +68,7 @@ function AppShell() {
     activePlayback,
     startPlayback,
     closePlayback,
+    uiLayout,
   } = useApp();
 
   useEffect(() => {
@@ -124,7 +126,10 @@ function AppShell() {
   };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-stage)] text-[var(--text-primary)]">
+    <div
+      data-layout={uiLayout}
+      className="flex h-screen w-screen overflow-hidden bg-[var(--bg-stage)] text-[var(--text-primary)]"
+    >
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <TopBar />
@@ -159,6 +164,7 @@ function AppShell() {
       )}
 
       <OnboardingGuideModal />
+      <UpdateModal />
       <ToastOverlay />
     </div>
   );

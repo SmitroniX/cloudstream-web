@@ -23,6 +23,7 @@ import {
   type StorageStats,
   type StreamMediaInfo,
   type SuggestedRepo,
+  type UpdateCheckResult,
   type WatchProgress,
   type WatchTogetherHostInfo,
 } from '../types/cloudstream';
@@ -515,4 +516,24 @@ export async function registerProtocolHandler(): Promise<string> {
 export async function takePendingDeepLink(): Promise<string | null> {
   if (!isTauriEnv()) return null;
   return call<string | null>('take_pending_deep_link');
+}
+
+// App auto-updater commands
+export async function getAppVersion(): Promise<string> {
+  if (!isTauriEnv()) return '0.2.4';
+  return call<string>('get_app_version');
+}
+
+export async function checkAppUpdate(): Promise<UpdateCheckResult> {
+  return call<UpdateCheckResult>('check_app_update');
+}
+
+export async function downloadAndInstallUpdate(
+  downloadUrl: string,
+  assetName: string,
+): Promise<string> {
+  return call<string>('download_and_install_update', {
+    downloadUrl,
+    assetName,
+  });
 }

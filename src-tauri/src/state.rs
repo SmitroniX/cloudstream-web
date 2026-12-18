@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::native_player::NativePlayerController;
 use crate::runtime_extract::{self, ExtractedRuntime};
 
-const DEFAULT_HTTP_USER_AGENT: &str = "CloudStreamDesktop/0.2.4";
+const DEFAULT_HTTP_USER_AGENT: &str = "CloudStreamDesktop/0.2.5";
 
 /// Startup progress state exposed to the frontend via `get_runtime_boot_state`
 /// and `"runtime-status"` events.

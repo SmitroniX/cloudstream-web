@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CloudStream Desktop — Native 4K Desktop Client for .cs3 Extensions</title>
+  <meta name="description" content="CloudStream Desktop is a free GPL-3.0 open-source Windows &amp; Linux desktop client for CloudStream .cs3 extensions — featuring native 4K libmpv D3D11VA playback, 6x Turbo prefetch, DoH ISP bypass, Watch Together sync, and zero prerequisites." />
+  <meta name="keywords" content="CloudStream Desktop, CloudStream Windows, CloudStream Linux, cs3 extensions, libmpv 4K player, Tauri v2, open source streaming client, DoH ISP bypass, Watch Together" />
+  <meta name="author" content="CloudStream Desktop Contributors" />
+  <meta name="theme-color" content="#F5B82E" id="metaThemeColor" />
+
+  <link rel="canonical" href="https://hehewhy321-afk.github.io/cloudstream-desktop/" />
+  <link rel="icon" type="image/png" href="./assets/logo.png" />
+  <link rel="apple-touch-icon" href="./assets/logo.png" />
+
+  <!-- Open Graph -->
+  <meta property="og:title" content="CloudStream Desktop — Native 4K Client for .cs3 Extensions" />
+  <meta property="og:description" content="Free GPL-3.0 Windows &amp; Linux desktop client for CloudStream .cs3 extensions with native 4K libmpv playback, 6x Turbo prefetch, DoH ISP bypass, and Watch Together sync." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://hehewhy321-afk.github.io/cloudstream-desktop/" />
+  <meta property="og:image" content="https://hehewhy321-afk.github.io/cloudstream-desktop/assets/app-home.png" />
+  <meta property="og:site_name" content="CloudStream Desktop" />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="CloudStream Desktop — Native 4K Client for .cs3 Extensions" />
+  <meta name="twitter:description" content="Native Windows &amp; Linux desktop client for CloudStream .cs3 extensions powered by Rust, Tauri v2, libmpv 4K, and an embedded JVM runtime." />
+  <meta name="twitter:image" content="https://hehewhy321-afk.github.io/cloudstream-desktop/assets/app-home.png" />
+
+  <!-- Archivo Variable Display + Sans -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&display=swap" rel="stylesheet" />
+
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("cs_site_theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = saved || (prefersDark ? "dark" : "light");
+      } catch (e) {}
+    })();
+  </script>
+
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- Structured Data: SoftwareApplication + FAQPage -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "CloudStream Desktop",
+        "applicationCategory": "MultimediaApplication",
+        "operatingSystem": "Windows, Linux",
+        "softwareVersion": "0.2.4",
+        "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "url": "https://hehewhy321-afk.github.io/cloudstream-desktop/",
+        "downloadUrl": "https://github.com/hehewhy321-afk/cloudstream-desktop/releases/latest",
+        "image": "https://hehewhy321-afk.github.io/cloudstream-desktop/assets/app-home.png",
+        "description": "Native Windows and Linux desktop client for CloudStream .cs3 extensions powered by Rust, Tauri v2, libmpv 4K D3D11VA hardware decoding, and an embedded self-contained JVM extension runtime."
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Does CloudStream Desktop support native 4K playback and surround audio?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Release builds bundle an embedded libmpv engine with D3D11VA hardware decoding on Windows, native MKV/HEVC/AV1 support, AC-3/E-AC-3/DTS/TrueHD surround audio, ASS/SRT/PGS subtitles, and a live fallback toggle to the built-in hls.js Web Player."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Are existing Android .cs3 extensions compatible without an emulator?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. CloudStream Desktop runs real CloudStream .cs3 DEX plugins, repo.json repositories, and cloudstreamrepo:// links directly on Windows and Linux using a bundled, minimized Java 21 runtime and DEX-to-JVM translation layer — no Android emulator or separate Java install needed."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Why does Windows SmartScreen appear on first launch?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Community open-source releases are not signed with a paid EV code-signing certificate, so Windows Defender SmartScreen shows an unrecognized-app prompt on new releases. Every binary is built transparently via GitHub Actions with published SHA256SUMS.txt checksums; click More info and Run anyway after verifying."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does the ISP DNS bypass work?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "The local Rust proxy includes a native DNS-over-HTTPS (DoH) resolver supporting Cloudflare (1.1.1.1), AdGuard, Google, and Quad9 over direct IPs, plus per-extension custom mirror domains in Extension Settings."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does CloudStream Desktop include an auto-updater?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. You can enable automatic update checks on launch or trigger a manual check anytime from Settings to inspect new GitHub releases and jump directly to the updated package."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Which Linux packages and distributions are supported?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Official releases ship an x86_64 AppImage for any modern Linux distribution, a .deb package for Debian and Ubuntu systems, and a standalone portable binary."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <!-- 0. Fixed Top Navigation -->
+  <header class="nav" id="nav">
+    <div class="wrap nav-inner">
+      <a href="#home" class="brand" aria-label="CloudStream Desktop home">
+        <img src="./assets/logo.png" alt="CloudStream Desktop logo" width="30" height="30" />
+        <span>CloudStream Desktop</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#home">Home</a>
+        <a href="#install">Installation Guide</a>
+        <a href="#download">Download App</a>
+        <a href="#repos">Repositories</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a
+          href="https://github.com/hehewhy321-afk/cloudstream-desktop"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-small btn-outline nav-github"
+        >
+          <span>Official GitHub</span>
+          <span class="nav-star-pill" aria-label="GitHub stars">
+            <span aria-hidden="true">&#9733;</span>
+            <span class="mono" id="navStarCount">&mdash;</span>
+          </span>
+        </a>
+
+        <button
+          type="button"
+          class="theme-toggle"
+          id="themeToggle"
+          aria-label="Toggle light and dark theme"
+          aria-pressed="false"
+        >
+          <svg id="themeIconSun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="themeIconMoon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+          <span class="theme-toggle-label" id="themeToggleLabel">Dark</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-toggle"
+          id="navToggle"
+          aria-label="Toggle navigation menu"
+          aria-expanded="false"
+          aria-controls="mobileNav"
+        >
+          <span></span>
+          <span></span>
+        </button>
+      </div>
+    </div>
+    <div class="readline" aria-hidden="true">
+      <div class="readline-bar" id="readlineBar"></div>
+    </div>
+  </header>
+
+  <nav class="mobile-nav" id="mobileNav" aria-label="Mobile navigation" hidden>
+    <a href="#home">Home</a>
+    <a href="#install">Installation Guide</a>
+    <a href="#download">Download App</a>
+    <a href="#repos">Repositories</a>
+    <a href="#faq">FAQ</a>
+    <a href="https://github.com/hehewhy321-afk/cloudstream-desktop" target="_blank" rel="noopener noreferrer">Official GitHub</a>
+  </nav>
+
+  <main>
+    <!-- 1. Hero Section (Warm Amber Accent Band) -->
+    <section class="hero t-tint" id="home">
+      <div class="wrap">
+        <div class="hero-grid">
+          <div>
+            <div class="hero-badge">
+              <span class="hero-badge-tag" id="heroVersionBadge">v0.2.4</span>
+              <span class="hero-badge-meta">Windows &amp; Linux &middot; Rust + Tauri v2 &middot; Zero Setup</span>
+            </div>
+
+            <h1>
+              Native 4K.<br />
+              Real .cs3 plugins.<br />
+              <mark>Zero clutter.</mark>
+            </h1>
+
+            <p class="hero-lede">
+              CloudStream Desktop brings real Android <code>.cs3</code> extensions to Windows and Linux in a single self-contained app — pairing an embedded JVM extension runtime with hardware-accelerated <code>libmpv</code> 4K playback, 6x Turbo prefetch, and encrypted DoH ISP bypass.
+            </p>
+
+            <div class="ctas hero-ctas">
+              <a href="#download" class="btn btn-ink" id="heroPrimaryDownload">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span id="heroDownloadLabel">Download App</span>
+              </a>
+              <a
+                href="https://github.com/hehewhy321-afk/cloudstream-desktop"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-soft"
+              >
+                View GitHub
+              </a>
+              <a href="#install" class="btn btn-outline">Install Guide</a>
+            </div>
+
+            <div class="stats-strip" aria-label="Live GitHub repository statistics">
+              <div class="stat-cell">
+                <span class="stat-label">GitHub Stars</span>
+                <span class="stat-value mono" id="statStars">&mdash;</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">Total Downloads</span>
+                <span class="stat-value mono" id="statDownloads">&mdash;</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">Latest Release</span>
+                <span class="stat-value mono" id="statVersion">v0.2.4</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">License</span>
+                <span class="stat-value mono" id="statLicense">GPL-3.0</span>
+              </div>
+            </div>
+          </div>
+
+          <figure class="hero-frame" style="margin: 0;">
+            <div class="frame-bar">
+              <div class="frame-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <span>CloudStream Desktop &mdash; Home</span>
+              <span id="frameReleaseLabel">v0.2.4</span>
+            </div>
+            <div class="frame-screen">
+              <img
+                src="./assets/app-home.png"
+                alt="CloudStream Desktop main interface showing spotlight carousel and extension catalog"
+                width="1360"
+                height="840"
+                loading="eager"
+              />
+            </div>
+            <figcaption class="frame-caption">
+              <span>Embedded JVM + Rust proxy + libmpv 4K</span>
+              <span class="mono">Windows x64 &middot; Linux x86_64</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Highlights / Features (Deep Cinema Dark Band) -->
+    <section class="block t-night rule-top" id="features">
+      <div class="wrap">
+        <header class="head split">
+          <div class="head-copy">
+            <span class="eyebrow">01 / Architecture &amp; Capabilities</span>
+            <h2>Built like a native media workstation.</h2>
+          </div>
+          <p>
+            No Android emulator, no separate Java install, and no external codecs required. Every layer from DEX loading to HTTP Range prefetching runs natively on your desktop.
+          </p>
+        </header>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-num">01</span>
+              <span class="feature-tag">libmpv + D3D11VA</span>
+            </div>
+            <h3>Native 4K <code>libmpv</code> D3D11VA Engine</h3>
+            <p>
+              Hardware-accelerated HEVC, AV1, and MKV decoding with zero-copy D3D11VA frames, 0ms A/V sync, ASS/SRT/PGS subtitles, surround audio, and instant fallback to the Web Player.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-num">02</span>
+              <span class="feature-tag">Rust cs-proxy</span>
+            </div>
+            <h3>6x Turbo Prefetch &amp; DoH Bypass</h3>
+            <p>
+              Multi-connection HTTP Range chunk prefetching with RAM segment pre-warming keeps 4K streams responsive while built-in Cloudflare and AdGuard DoH bypasses ISP DNS blocks.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-num">03</span>
+              <span class="feature-tag">Java 21 jlink</span>
+            </div>
+            <h3><code>.cs3</code> Community Extensions</h3>
+            <p>
+              Runs standard CloudStream Android <code>.cs3</code> DEX extensions, <code>repo.json</code> feeds, and <code>cloudstreamrepo://</code> deep links directly inside an isolated self-contained JVM sidecar.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-num">04</span>
+              <span class="feature-tag">Live Presets</span>
+            </div>
+            <h3>4 Switchable UI Layouts</h3>
+            <p>
+              Switch live between Classic Cinema, Streamline Top-Nav, Floating Dock, and Editorial Bento layouts — paired with System, Light, Dark, AMOLED, and Slate themes.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-num">05</span>
+              <span class="feature-tag">P2P &amp; LAN WS</span>
+            </div>
+            <h3>Watch Together LAN/P2P Sync</h3>
+            <p>
+              Host or join synchronized watch parties using Internet P2P room codes (<code>CS-XXXXXX</code>) or a local Wi-Fi Rust WebSocket hub with live chat and reactions inside the theater player.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-num">06</span>
+              <span class="feature-tag">GitHub Releases</span>
+            </div>
+            <h3>Built-in Auto-Updater</h3>
+            <p>
+              Automatically checks GitHub Releases on launch or on demand in Settings, surfaces release notes inside the app, and keeps your desktop build current without manual checks.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Download App Section (Crisp Off-White / Slate Band) -->
+    <section class="block t-light rule-top" id="download">
+      <div class="wrap">
+        <header class="head split">
+          <div class="head-copy">
+            <span class="eyebrow">02 / Releases &amp; Packages</span>
+            <h2>Download App</h2>
+          </div>
+          <p>
+            Every package bundles the desktop UI, Rust streaming proxy, <code>libmpv</code> 4K engine, and minimized Java 21 extension runtime. Pick the installer or portable build for your platform.
+          </p>
+        </header>
+
+        <div class="release-meta-bar">
+          <div class="release-meta-items">
+            <span>Latest tag: <strong id="dlReleaseTag">v0.2.4</strong></span>
+            <span>Published: <strong id="dlReleaseDate">Latest on GitHub</strong></span>
+            <span>Assets total: <strong id="dlReleaseDownloads">&mdash;</strong></span>
+          </div>
+          <div class="ctas">
+            <a
+              href="https://github.com/hehewhy321-afk/cloudstream-desktop/releases/latest"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-small btn-soft"
+              id="dlAllReleasesLink"
+            >
+              All Release Assets
+            </a>
+            <a
+              href="https://github.com/hehewhy321-afk/cloudstream-desktop/releases/latest/download/SHA256SUMS.txt"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-small btn-soft"
+              id="dlShaLink"
+            >
+              SHA256SUMS.txt
+            </a>
+          </div>
+        </div>
+
+        <div class="download-grid" id="downloadGrid">
+          <article class="dl-card" data-asset-kind="win-setup">
+            <div>
+              <div class="dl-card-head">
+                <span class="dl-platform">Windows x64</span>
+                <span class="dl-pill">Recommended</span>
+              </div>
+              <h3>Windows Setup (.exe)</h3>
+              <p>Standard per-user NSIS installer with Start Menu shortcut and uninstaller. No admin privileges required.</p>
+            </div>
+            <div>
+              <div class="dl-meta">
+                <span class="dl-filename" data-field="name">CloudStream.Desktop_0.2.4_x64-setup.exe</span>
+                <span data-field="size">~100.7 MB</span>
+                <span data-field="downloads">GitHub Release</span>
+              </div>
+              <div style="margin-top: 14px;">
+                <a
+                  href="https://github.com/hehewhy321-afk/cloudstream-desktop/releases/latest"
+                  class="btn btn-small btn-tint"
+                  style="width: 100%;"
+                  data-field="url"
+                >
+                  Download Setup .exe
+                </a>
+              </div>
+            </div>
+          </article>
+
+          <article class="dl-card" data-asset-kind="win-portable">
+            <div>
+              <div class="dl-card-head">
+                <span class="dl-platform">Windows x64</span>
+                <span class="dl-pill" style="background: var(--raise-2); color: var(--fg);">Standalone</span>
+              </div>
+              <h3>Windows Portable (.exe)</h3>
+              <p>Single-file executable you can keep on any drive. Extracts its self-contained runtime on first launch.</p>
+            </div>
+            <div>
+              <div class="dl-meta">
+                <span class="dl-filename" data-field="name">CloudStreamDesktop-windows-x86_64.exe</span>
+                <span data-field="size">~116.9 MB</span>
+                <span data-field="downloads">GitHub Release</span>
+              </div>
+              <div style="margin-top: 14px;">
+                <a
+                  href="https://github.com/hehewhy321-afk/cloudstream-desktop/releases/latest"
+                  class="btn btn-small btn-soft"
+                  style="width: 100%;"
+                  data-field="url"
+                >
+                  Download Portable .exe
+                </a>
+              </div>
+            </div>
+          </article>
+
+          <article class="dl-card" data-asset-kind="win-msi">
+            <div>
+              <div class="dl-card-head">
+                <span class="dl-platform">Windows x64</span>
+              </div>
+              <h3>Windows MSI (.msi)</h3>
+              <p>Microsoft Installer package suited for standard system software deployment and MSI workflows.</p>
+            </div>
+            <div>
+              <div class="dl-meta">
+                <span class="dl-filename" data-field="name">CloudStream.Desktop_0.2.4_x64_en-US.msi</span>
+                <span data-field="size">~102.5 MB</span>
+                <span data-field="downloads">GitHub Release</span>
+              </div>
+              <div style="margin-top: 14px;">
+                <a
+                  href="https://github.com/hehewhy321-afk/cloudstream-desktop/releases/latest"
+                  class="btn btn-small btn-soft"
+                  style="width: 100%;"
+                  data-field="url"
+                >
+                  Download .msi
+                </a>
+              </div>
+            </div>
+          </article>
+
+          <article class="dl-card" data-asset-kind="linux-appimage">
+            <div>
+              <div class="dl-card-head">
+                <span class="dl-platform">Linux x86_64</span>
+                <span class="dl-pill">Universal</span>
+              </div>
+              <h3>Linux AppImage (.AppImage)</h3>
+              <p>Self-contained bundle for Fedora, Arch, openSUSE, and Ubuntu. Mark executable and run directly.</p>
+            </div>
+            <div>
+              <div class="dl-meta">
+                <span class="dl-filename" data-field="name">CloudStream.Desktop_0.2.4_amd64.AppImage</span>
+                <span data-field="size">~137.9 MB</span>
+                <span data-field="downloads">GitHub Release</span>
+              </div>
+              <div style="margin-top: 14px;">
+                <a
+                  href="https://github.com/hehewhy321-afk/cloudstream-desktop/releases/latest"
+                  class="btn btn-small btn-soft"
+                  style="width: 100%;"
+                  data-field="url"
+                >
+                  Download .AppImage
+                </a>
+              </div>
+            </div>
+          </article>
+
+          <article class="dl-card" data-asset-kind="linux-deb">
+            <div>
+              <div class="dl-card-head">
+                <span class="dl-platform">Linux x86_64</span>
+              </div>
+              <h3>Linux Debian (.deb)</h3>
+              <p>Native Debian and Ubuntu package with desktop entry integration and system dependency metadata.</p>
+            </div>
+            <div>
+              <div class="dl-meta">
+                <span class="dl-filename" data-field="name">CloudStream.Desktop_0.2.4_amd64.deb</span>
+                <span data-field="size">~59.3 MB</span>
+                <span data-field="downloads">GitHub Release</span>
+              </div>
+              <div style="margin-top: 14px;">
+                <a
+                  href="https://github.com/hehewhy321-afk/cloudstream-desktop/releases/latest"
+                  class="btn btn-small btn-soft"
+                  style="width: 100%;"
+                  data-field="url"
+                >
+                  Download .deb
+                </a>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <details class="changelog-box" id="changelogBox">
+          <summary>
+            <span>Latest Release Changelog (<span class="mono" id="changelogVersion">v0.2.4</span>)</span>
+            <span class="changelog-chevron" aria-hidden="true">&#9662;</span>
+          </summary>
+          <div class="changelog-body" id="changelogBody">
+            <h3>Embedded Native 4K Player (libmpv), Native Fullscreen &amp; Instant Stream Start</h3>
+            <ul>
+              <li><strong>Embedded Hardware-Accelerated libmpv Core:</strong> Bundled <code>libmpv-2.dll</code> with zero-copy D3D11VA hardware decoding, native MKV/HEVC/AV1/AC-3/E-AC-3/DTS/TrueHD decoding, ASS/SRT/VTT/PGS captions, and a live Native 4K / Web Player switcher.</li>
+              <li><strong>Fixed Fullscreen Video Rendering:</strong> Native Tauri window fullscreen across double-click, <code>F</code>, and <code>Escape</code>.</li>
+              <li><strong>Instant Speed-Aware Play:</strong> Streaming server discovery notifications with automatic speed-adapted stream selection and live background merging.</li>
+              <li><strong>Faster 4K Engine &amp; Zero-RTT Startup:</strong> Pre-caches Chunk 0 during initial range probe to eliminate startup stalls.</li>
+            </ul>
+            <p>
+              Read the complete history in <a href="https://github.com/hehewhy321-afk/cloudstream-desktop/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" style="text-decoration: underline;">CHANGELOG.md on GitHub</a>.
+            </p>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- 4. Installation Guide (Deep Cinema Dark Band) -->
+    <section class="block t-night rule-top" id="install">
+      <div class="wrap">
+        <header class="head split">
+          <div class="head-copy">
+            <span class="eyebrow">03 / Step-by-Step Setup</span>
+            <h2>Installation Guide</h2>
+          </div>
+          <p>
+            Follow the platform steps below to install the desktop client, attach a community repository, and enable encrypted DNS-over-HTTPS if your ISP throttles or blocks hosts.
+          </p>
+        </header>
+
+        <div class="install-tabs" role="tablist" aria-label="Installation guide platforms and topics">
+          <button type="button" class="tab-btn" role="tab" id="tab-windows" aria-selected="true" aria-controls="panel-windows">
+            1. Windows
+          </button>
+          <button type="button" class="tab-btn" role="tab" id="tab-linux" aria-selected="false" aria-controls="panel-linux">
+            2. Linux
+          </button>
+          <button type="button" class="tab-btn" role="tab" id="tab-repos" aria-selected="false" aria-controls="panel-repos">
+            3. Adding Repositories
+          </button>
+          <button type="button" class="tab-btn" role="tab" id="tab-doh" aria-selected="false" aria-controls="panel-doh">
+            4. DoH ISP Bypass
+          </button>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows">
+          <ol class="steps-list">
+            <li class="step-row">
+              <span class="step-num">01</span>
+              <div class="step-body">
+                <h3>Download Setup or Portable <code>.exe</code></h3>
+                <p>
+                  Choose <strong>Windows Setup (.exe)</strong> for a standard per-user installation with Start Menu shortcuts, or <strong>Windows Portable (.exe)</strong> if you prefer a single standalone binary with zero registry entries.
+                </p>
+              </div>
+            </li>
+            <li class="step-row">
+              <span class="step-num">02</span>
+              <div class="step-body">
+                <h3>Pass Windows Defender SmartScreen</h3>
+                <p>
+                  Because community open-source builds are unsigned, SmartScreen may show <em>"Windows protected your PC"</em> on a brand-new release. Click <strong>More info</strong> &rarr; <strong>Run anyway</strong>. You can verify checksums against <code>SHA256SUMS.txt</code> first.
+                </p>
+              </div>
+            </li>
+            <li class="step-row">
+              <span class="step-num">03</span>
+              <div class="step-body">
+                <h3>Allow First-Launch Runtime Unpack</h3>
+                <p>
+                  On the first launch only, CloudStream Desktop unpacks its embedded Java 21 runtime, extension runner, and <code>libmpv</code> libraries into your local AppData folder. Subsequent launches open immediately.
+                </p>
+              </div>
+            </li>
+          </ol>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" hidden>
+          <ol class="steps-list">
+            <li class="step-row">
+              <span class="step-num">01</span>
+              <div class="step-body">
+                <h3>Option A: Run the Universal <code>.AppImage</code></h3>
+                <p>Download the <code>.AppImage</code> package, grant execute permission, and launch it from your terminal or file manager:</p>
+                <div class="code-bar">
+                  <pre>chmod +x CloudStream.Desktop_*_amd64.AppImage &amp;&amp; ./CloudStream.Desktop_*_amd64.AppImage</pre>
+                  <button type="button" class="copy-btn" data-copy="chmod +x CloudStream.Desktop_*_amd64.AppImage && ./CloudStream.Desktop_*_amd64.AppImage">Copy</button>
+                </div>
+              </div>
+            </li>
+            <li class="step-row">
+              <span class="step-num">02</span>
+              <div class="step-body">
+                <h3>Option B: Install the <code>.deb</code> Package (Debian / Ubuntu)</h3>
+                <p>Install via <code>apt</code> so system WebKitGTK and tray dependencies resolve automatically:</p>
+                <div class="code-bar">
+                  <pre>sudo apt update &amp;&amp; sudo apt install ./CloudStream.Desktop_*_amd64.deb</pre>
+                  <button type="button" class="copy-btn" data-copy="sudo apt update && sudo apt install ./CloudStream.Desktop_*_amd64.deb">Copy</button>
+                </div>
+              </div>
+            </li>
+            <li class="step-row">
+              <span class="step-num">03</span>
+              <div class="step-body">
+                <h3>Optional: Check <code>libfuse2</code> on Older Ubuntu</h3>
+                <p>
+                  If an AppImage fails to mount on Ubuntu 22.04+, install <code>libfuse2</code> (or <code>libfuse2t64</code> on Ubuntu 24.04+) or extract with <code>--appimage-extract</code>.
+                </p>
+              </div>
+            </li>
+          </ol>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-repos" aria-labelledby="tab-repos" hidden>
+          <ol class="steps-list">
+            <li class="step-row">
+              <span class="step-num">01</span>
+              <div class="step-body">
+                <h3>Use One-Click <code>cloudstreamrepo://</code> Links or Paste a Repo URL</h3>
+                <p>
+                  Click any <code>cloudstreamrepo://</code> deep link in your browser to hand it off directly to CloudStream Desktop, or open <strong>Extensions &rarr; Add Repository</strong> inside the app and paste a repository URL.
+                </p>
+                <div class="code-bar">
+                  <pre>cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json</pre>
+                  <button type="button" class="copy-btn" data-copy="cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json">Copy</button>
+                </div>
+              </div>
+            </li>
+            <li class="step-row">
+              <span class="step-num">02</span>
+              <div class="step-body">
+                <h3>Install Extensions or Import Local <code>.cs3</code> Files</h3>
+                <p>
+                  Once the repository loads, click <strong>Install</strong> on the providers you want, or drag/import a local <code>.cs3</code> plugin file from disk. Plugins load immediately without restarting the app.
+                </p>
+              </div>
+            </li>
+            <li class="step-row">
+              <span class="step-num">03</span>
+              <div class="step-body">
+                <h3>Switch Providers Anytime on Home</h3>
+                <p>
+                  Return to <strong>Home</strong> and select your active provider from the top bar or sidebar. Your last provider, watch progress, and favorites persist across restarts.
+                </p>
+              </div>
+            </li>
+          </ol>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-doh" aria-labelledby="tab-doh" hidden>
+          <ol class="steps-list">
+            <li class="step-row">
+              <span class="step-num">01</span>
+              <div class="step-body">
+                <h3>Open Network &amp; DNS Settings</h3>
+                <p>
+                  In CloudStream Desktop, open <strong>Settings &rarr; Network &amp; DNS</strong> (or the built-in <strong>Guide &amp; Help</strong> center).
+                </p>
+              </div>
+            </li>
+            <li class="step-row">
+              <span class="step-num">02</span>
+              <div class="step-body">
+                <h3>Enable Cloudflare or AdGuard DNS-over-HTTPS (DoH)</h3>
+                <p>
+                  Select <strong>Cloudflare (1.1.1.1)</strong>, <strong>AdGuard</strong>, <strong>Google</strong>, or <strong>Quad9</strong>. The local Rust proxy resolves blocked hostnames directly over HTTPS without changing your system-wide OS DNS settings.
+                </p>
+              </div>
+            </li>
+            <li class="step-row">
+              <span class="step-num">03</span>
+              <div class="step-body">
+                <h3>Override Individual Provider Mirror Domains</h3>
+                <p>
+                  If an extension's default domain rotates, open that extension's <strong>Settings</strong> modal and set a custom <code>mainUrl</code> mirror domain alongside <strong>4K Turbo (6x)</strong> or <strong>Auto (Adaptive)</strong> prefetch mode.
+                </p>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Repositories & Providers (Warm Amber Band) -->
+    <section class="block t-tint rule-top" id="repos">
+      <div class="wrap">
+        <header class="head split">
+          <div class="head-copy">
+            <span class="eyebrow">04 / Community Ecosystem</span>
+            <h2>Repositories &amp; Providers</h2>
+          </div>
+          <p>
+            CloudStream Desktop is a clean player and extension runtime with zero media bundled. Connect to community-maintained repository directories and documentation below.
+          </p>
+        </header>
+
+        <div class="repo-grid">
+          <a
+            href="https://cloudstreamrepo.com/index.html"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="repo-card"
+          >
+            <div>
+              <div class="repo-domain">cloudstreamrepo.com</div>
+              <h3>Official CloudStream Repo Hub</h3>
+              <p>Curated repository index with one-click deep links and verified community repository feeds.</p>
+            </div>
+            <span class="repo-link-row">Open Repo Hub &rarr;</span>
+          </a>
+
+          <a
+            href="https://cloudstreamrepos.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="repo-card"
+          >
+            <div>
+              <div class="repo-domain">cloudstreamrepos.com</div>
+              <h3>Community Repositories Directory</h3>
+              <p>Broad community directory listing multilingual, anime, regional, and movie/series extension repos.</p>
+            </div>
+            <span class="repo-link-row">Browse Directory &rarr;</span>
+          </a>
+
+          <a
+            href="https://cloudstream.miraheze.org/wiki/List_of_extensions"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="repo-card"
+          >
+            <div>
+              <div class="repo-domain">cloudstream.miraheze.org</div>
+              <h3>CloudStream Extensions Wiki</h3>
+              <p>Detailed reference matrix of community repositories, supported languages, and extension status notes.</p>
+            </div>
+            <span class="repo-link-row">View Extensions Wiki &rarr;</span>
+          </a>
+
+          <a
+            href="https://cloudstream.miraheze.org/wiki/Main_Page"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="repo-card"
+          >
+            <div>
+              <div class="repo-domain">cloudstream.miraheze.org</div>
+              <h3>CloudStream Documentation</h3>
+              <p>Upstream CloudStream wiki covering repository structure, extension usage, and troubleshooting tips.</p>
+            </div>
+            <span class="repo-link-row">Read Documentation &rarr;</span>
+          </a>
+        </div>
+
+        <div class="starter-repo-box">
+          <div class="starter-repo-copy">
+            <h3>Quick Starter Repository</h3>
+            <p>Open directly in CloudStream Desktop (requires app installed) or copy the URL to paste under Extensions.</p>
+            <code class="starter-repo-url" id="starterRepoUrl">cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json</code>
+          </div>
+          <div class="ctas">
+            <a
+              href="cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json"
+              class="btn btn-small btn-tint"
+            >
+              Open in App
+            </a>
+            <button
+              type="button"
+              class="btn btn-small btn-outline copy-btn"
+              id="copyStarterRepo"
+              data-copy="cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json"
+            >
+              Copy Starter URL
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. FAQ Accordion (Crisp Off-White / Slate Band) -->
+    <section class="block t-light rule-top" id="faq">
+      <div class="wrap">
+        <header class="head split">
+          <div class="head-copy">
+            <span class="eyebrow">05 / Questions</span>
+            <h2>Frequently Asked Questions</h2>
+          </div>
+          <p>
+            Straight answers about 4K native playback, Android <code>.cs3</code> compatibility, Windows SmartScreen, ISP bypass, and updates.
+          </p>
+        </header>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary>
+              <span>Does CloudStream Desktop support native 4K playback and surround audio?</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <div class="faq-answer">
+              <p>
+                Yes. Official builds embed <code>libmpv</code> with zero-copy D3D11VA hardware decoding on Windows, native MKV/HEVC/AV1 playback, AC-3/E-AC-3/DTS/TrueHD surround sound, embedded and external ASS/SRT/VTT/PGS subtitles, and a live switcher to fall back to the built-in <code>hls.js</code> Web Player anytime.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Are Android <code>.cs3</code> extensions compatible without an emulator?</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <div class="faq-answer">
+              <p>
+                Yes. CloudStream Desktop includes a self-contained minimized Java 21 runtime and DEX-to-JVM translation sidecar (<code>cs3-runtime</code>) that executes real CloudStream <code>.cs3</code> extensions, <code>repo.json</code> feeds, and <code>cloudstreamrepo://</code> links directly on Windows and Linux without an Android emulator or separate Java install.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Why does Windows SmartScreen show a warning when launching?</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <div class="faq-answer">
+              <p>
+                As an independent GPL-3.0 open-source project, releases are not signed with a commercial EV code-signing certificate, which causes Windows Defender SmartScreen to warn on new versions. Every installer and portable binary is compiled transparently in GitHub Actions with published <code>SHA256SUMS.txt</code> hashes — click <strong>More info</strong> and then <strong>Run anyway</strong>.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>How does the built-in ISP DNS bypass work?</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <div class="faq-answer">
+              <p>
+                The embedded Rust <code>cs-proxy</code> includes a native DNS-over-HTTPS (DoH) resolver supporting Cloudflare (<code>1.1.1.1</code>), AdGuard, Google, and Quad9 over direct IPs. It routes both extension metadata lookups and video stream segments cleanly without altering your OS-wide network configuration.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>How does the built-in auto-updater work?</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <div class="faq-answer">
+              <p>
+                CloudStream Desktop can check GitHub Releases automatically on startup (configurable in <strong>Settings &rarr; General Preferences</strong>) or manually via <strong>Check for Updates</strong>, showing the latest version notes and linking straight to the updated installer or portable release.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>What Linux distributions and package formats are supported?</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <div class="faq-answer">
+              <p>
+                Official releases publish an x86_64 <code>.AppImage</code> for virtually all modern Linux distributions, a native <code>.deb</code> package for Debian, Ubuntu, Pop!_OS, and Linux Mint, plus a standalone portable x86_64 executable.
+              </p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 7. Footer (Deep Cinema Dark Band) -->
+  <footer class="footer t-night rule-top">
+    <div class="wrap">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a href="#home" class="brand">
+            <img src="./assets/logo.png" alt="CloudStream Desktop logo" width="28" height="28" />
+            <span>CloudStream Desktop</span>
+          </a>
+          <p>
+            Open-source GPL-3.0 desktop client for CloudStream <code>.cs3</code> extensions. CloudStream Desktop does not host, bundle, or distribute media content or third-party repositories.
+          </p>
+        </div>
+
+        <div class="footer-cols">
+          <div class="footer-col">
+            <h4>Navigate</h4>
+            <a href="#home">Home</a>
+            <a href="#features">Highlights</a>
+            <a href="#download">Download App</a>
+            <a href="#install">Installation Guide</a>
+            <a href="#repos">Repositories</a>
+            <a href="#faq">FAQ</a>
+          </div>
+          <div class="footer-col">
+            <h4>Project</h4>
+            <a href="https://github.com/hehewhy321-afk/cloudstream-desktop" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+            <a href="https://github.com/hehewhy321-afk/cloudstream-desktop/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+            <a href="https://github.com/hehewhy321-afk/cloudstream-desktop/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
+            <a href="https://github.com/hehewhy321-afk/cloudstream-desktop/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0 License</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>CloudStream Desktop &middot; Built with Rust, Tauri v2, React &amp; libmpv</span>
+        <span class="mono">https://hehewhy321-afk.github.io/cloudstream-desktop/</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

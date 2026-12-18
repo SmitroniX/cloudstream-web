@@ -242,6 +242,7 @@ export interface DownloadTask {
 }
 
 export type ThemeName = 'system' | 'light' | 'dark' | 'serivia' | 'amoled' | 'slate';
+export type UiLayout = 'serivia' | 'topbar' | 'dock' | 'bento';
 export type SidebarMode = 'expanded' | 'compact' | 'hidden';
 export type StartupTab = 'home' | 'search' | 'library';
 export type PlayerMode = 'builtin' | 'mpv' | 'vlc' | 'custom';
@@ -311,6 +312,9 @@ export interface AppSettings {
   javaPath?: string | null;
   jvmMaxHeapMb: number;
   hasCompletedOnboarding: boolean;
+  uiLayout: UiLayout;
+  autoCheckUpdates: boolean;
+  skippedUpdateVersion?: string | null;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -371,6 +375,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   javaPath: null,
   jvmMaxHeapMb: 512,
   hasCompletedOnboarding: false,
+  uiLayout: 'serivia',
+  autoCheckUpdates: true,
+  skippedUpdateVersion: null,
 };
 
 export interface SuggestedRepo {
@@ -596,4 +603,25 @@ export interface NativePlayerOpenRequest {
   title?: string | null;
   referer?: string | null;
   headers?: Record<string, string> | null;
+}
+
+export interface UpdateCheckResult {
+  updateAvailable: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  publishedAt?: string | null;
+  downloadUrl?: string | null;
+  assetName?: string | null;
+  assetSize?: number | null;
+}
+
+export interface UpdateDownloadProgress {
+  stage: string;
+  downloadedBytes: number;
+  totalBytes?: number | null;
+  percent: number;
+  message: string;
 }

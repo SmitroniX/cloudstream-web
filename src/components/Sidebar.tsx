@@ -31,6 +31,26 @@ const PRIMARY_NAV: NavItem[] = [
   { id: 'downloads', label: 'Downloads', icon: Download },
 ];
 
+const SECONDARY_NAV: NavItem[] = [
+  { id: 'guide', label: 'Guide & Help', icon: BookOpen },
+  { id: 'settings', label: 'Settings', icon: Settings },
+];
+
+function BrandEmblem() {
+  return (
+    <svg viewBox="0 0 28 24" className="h-7 w-7" fill="currentColor">
+      <rect x="2" y="2" width="11" height="20" rx="3.2" />
+      <circle cx="5.2" cy="6.2" r="1.1" fill="#14171C" />
+      <circle cx="5.2" cy="12" r="1.1" fill="#14171C" />
+      <circle cx="5.2" cy="17.8" r="1.1" fill="#14171C" />
+      <circle cx="9.8" cy="6.2" r="1.1" fill="#14171C" />
+      <circle cx="9.8" cy="17.8" r="1.1" fill="#14171C" />
+      <rect x="15" y="4.5" width="11" height="15" rx="3" opacity="0.92" />
+      <polygon points="18.8,9.2 23.2,12 18.8,14.8" fill="#14171C" />
+    </svg>
+  );
+}
+
 export function Sidebar() {
   const {
     activeTab,
@@ -38,18 +58,130 @@ export function Sidebar() {
     selectedMedia,
     settings,
     sidebarMode,
+    uiLayout,
     watchHistory,
     openResumeModal,
   } = useApp();
   const { connected: partyConnected, participants } = useWatchTogether();
 
-  if (sidebarMode === 'hidden') return null;
-  const compact = sidebarMode === 'compact';
-  const showContinue = settings.showContinueWatchingInSidebar && !compact;
+  if (uiLayout === 'topbar' || uiLayout === 'bento') {
+    return null;
+  }
 
   const handleNav = (id: NavTab) => {
     setActiveTab(id);
   };
+
+  if (uiLayout === 'dock') {
+    const latestResume = watchHistory[0];
+
+    return (
+      <aside
+        aria-label="Floating navigation dock"
+        className="my-3 ml-3 flex w-[68px] shrink-0 flex-col items-center justify-between rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] py-4 shadow-2xl select-none"
+      >
+        <div className="flex w-full flex-col items-center gap-4">
+          <button
+            type="button"
+            onClick={() => handleNav('home')}
+            title="CloudStream Desktop"
+            className="group flex h-10 w-10 items-center justify-center rounded-2xl text-[var(--accent-brand)] transition-transform hover:scale-105 focus:outline-none"
+          >
+            <BrandEmblem />
+          </button>
+
+          <nav className="flex w-full flex-col items-center gap-1.5 px-2">
+            {PRIMARY_NAV.map(({ id, label, icon: Icon }) => {
+              const isActive = activeTab === id && !selectedMedia;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handleNav(id)}
+                  title={label}
+                  aria-label={label}
+                  className={`group relative flex h-11 w-11 items-center justify-center rounded-2xl transition-all ${
+                    isActive
+                      ? 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]'
+                      : 'text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-white'
+                  }`}
+                >
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -left-2 top-2.5 bottom-2.5 w-[3px] rounded-r-full bg-[var(--accent-brand)]"
+                    />
+                  )}
+                  <Icon className="h-[19px] w-[19px] shrink-0" />
+                  {id === 'watch_together' && partyConnected && (
+                    <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-[var(--bg-sidebar)]" />
+                  )}
+                  <span className="pointer-events-none absolute left-[calc(100%+12px)] z-50 whitespace-nowrap rounded-xl border border-white/10 bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
+                    {label}
+                  </span>
+                </button>
+              );
+            })}
+
+            <div className="my-1.5 w-8 border-t border-white/[0.07]" />
+
+            {SECONDARY_NAV.map(({ id, label, icon: Icon }) => {
+              const isActive = activeTab === id && !selectedMedia;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handleNav(id)}
+                  title={label}
+                  aria-label={label}
+                  className={`group relative flex h-11 w-11 items-center justify-center rounded-2xl transition-all ${
+                    isActive
+                      ? 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]'
+                      : 'text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-white'
+                  }`}
+                >
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -left-2 top-2.5 bottom-2.5 w-[3px] rounded-r-full bg-[var(--accent-brand)]"
+                    />
+                  )}
+                  <Icon className="h-[19px] w-[19px] shrink-0" />
+                  <span className="pointer-events-none absolute left-[calc(100%+12px)] z-50 whitespace-nowrap rounded-xl border border-white/10 bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
+                    {label}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {latestResume ? (
+          <button
+            type="button"
+            onClick={() => openResumeModal(latestResume)}
+            title={`Resume ${latestResume.title}`}
+            className="keep-dark-overlay group relative h-11 w-11 overflow-hidden rounded-2xl border border-white/15 bg-[var(--bg-control)] shadow-lg transition-transform hover:scale-105"
+          >
+            <ProxiedImage
+              src={latestResume.posterUrl}
+              alt={latestResume.title}
+              className="h-full w-full object-cover opacity-85"
+            />
+            <span className="absolute inset-0 flex items-center justify-center bg-black/40">
+              <Play className="h-3.5 w-3.5 fill-current text-white" />
+            </span>
+          </button>
+        ) : (
+          <div className="h-2" />
+        )}
+      </aside>
+    );
+  }
+
+  if (sidebarMode === 'hidden') return null;
+  const compact = sidebarMode === 'compact';
+  const showContinue = settings.showContinueWatchingInSidebar && !compact;
 
   return (
     <aside
@@ -67,21 +199,7 @@ export function Sidebar() {
         }`}
       >
         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--accent-brand)] transition-transform group-hover:scale-105">
-          {/* Twin-reel filmstrip / play emblem matching Serivia reference */}
-          <svg
-            viewBox="0 0 28 24"
-            className="h-7 w-7"
-            fill="currentColor"
-          >
-            <rect x="2" y="2" width="11" height="20" rx="3.2" />
-            <circle cx="5.2" cy="6.2" r="1.1" fill="#14171C" />
-            <circle cx="5.2" cy="12" r="1.1" fill="#14171C" />
-            <circle cx="5.2" cy="17.8" r="1.1" fill="#14171C" />
-            <circle cx="9.8" cy="6.2" r="1.1" fill="#14171C" />
-            <circle cx="9.8" cy="17.8" r="1.1" fill="#14171C" />
-            <rect x="15" y="4.5" width="11" height="15" rx="3" opacity="0.92" />
-            <polygon points="18.8,9.2 23.2,12 18.8,14.8" fill="#14171C" />
-          </svg>
+          <BrandEmblem />
         </div>
         {!compact && (
           <span className="text-[18px] font-bold tracking-tight text-white">

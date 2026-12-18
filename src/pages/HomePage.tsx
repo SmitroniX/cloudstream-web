@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
   Heart,
   Loader2,
   Play,
@@ -18,7 +19,7 @@ import { MediaCard } from '../components/MediaCard';
 import { ProxiedImage } from '../components/ProxiedImage';
 import { useApp } from '../context/AppContext';
 import type { HomePageSection, SearchItem } from '../types/cloudstream';
-import { extractErrorMessage } from '../utils/format';
+import { extractErrorMessage, formatDuration } from '../utils/format';
 import { buildPersonalizedRecommendations } from '../utils/recommendations';
 
 function sectionPriority(name: string): number {
@@ -40,12 +41,54 @@ function sortHomeSections(list: HomePageSection[]): HomePageSection[] {
     .map((entry) => entry.section);
 }
 
+interface HeroMetaPillsProps {
+  item: SearchItem;
+  showQualityBadges: boolean;
+  showRatings: boolean;
+  surface?: 'overlay' | 'card';
+}
+
+function HeroMetaPills({
+  item,
+  showQualityBadges,
+  showRatings,
+  surface = 'overlay',
+}: HeroMetaPillsProps) {
+  const pillClass =
+    surface === 'card'
+      ? 'rounded-full bg-[var(--bg-control)] px-3 py-1 text-[11px] font-medium text-[var(--text-primary)]'
+      : 'rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md';
+
+  const dubClass =
+    surface === 'card'
+      ? 'rounded-full bg-[var(--accent-brand-soft)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-brand)]'
+      : 'rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-[var(--accent-brand)] backdrop-blur-md';
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {item.tvType && <span className={pillClass}>{item.tvType}</span>}
+      {item.year && <span className={pillClass}>{item.year}</span>}
+      {showQualityBadges && item.quality && (
+        <span className={pillClass}>{item.quality}</span>
+      )}
+      {showRatings && item.rating != null && item.rating > 0 && (
+        <span className={`inline-flex items-center gap-1 font-semibold ${pillClass}`}>
+          <Star className="h-3 w-3 fill-[#F5B82E] text-[#F5B82E]" />
+          {item.rating.toFixed(1)}
+        </span>
+      )}
+      {item.dubStatus && <span className={dubClass}>{item.dubStatus}</span>}
+    </div>
+  );
+}
+
 export function HomePage() {
   const {
     activeProvider,
     providers,
     runtimeBootState,
     settings,
+    uiLayout,
     library,
     watchHistory,
     toggleLibraryBookmark,
@@ -205,6 +248,20 @@ export function HomePage() {
     }
     return list;
   }, [sections]);
+
+  const bentoUpNextItems = useMemo(() => {
+    const watchedUrls = new Set(watchHistory.map((w) => w.mediaUrl));
+    const pool = [...recommendedItems, ...heroSlides.slice(1)];
+    const out: SearchItem[] = [];
+    const seen = new Set<string>();
+    for (const item of pool) {
+      if (watchedUrls.has(item.url) || seen.has(item.url)) continue;
+      seen.add(item.url);
+      out.push(item);
+      if (out.length >= 4) break;
+    }
+    return out;
+  }, [watchHistory, recommendedItems, heroSlides]);
 
   useEffect(() => {
     if (heroIndex >= heroSlides.length && heroSlides.length > 0) {
@@ -445,16 +502,271 @@ export function HomePage() {
       )
     : false;
 
+  const renderOverlayHeroCard = (
+    hero: SearchItem,
+    heightClass: string,
+    showDotsInside = false,
+  ) => (
+    <div
+      className={`keep-dark-overlay relative ${heightClass} min-w-0 flex-1 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-2xl ring-1 ring-white/[0.08]`}
+    >
+      <ProxiedImage
+        src={hero.posterUrl}
+        referer={hero.posterHeaders?.Referer ?? hero.posterHeaders?.referer}
+        alt={hero.name}
+        className="h-full w-full object-cover transition-transform duration-700"
+      />
+
+      {/* Rich readability scrims */}
+      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/35" />
+      <div className="absolute inset-0 bg-gradient-to-r from-black/65 via-transparent to-transparent" />
+
+      {/* Left & Right Hero Navigation Arrows */}
+      {heroSlides.length > 1 && (
+        <>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              goPrevHero();
+            }}
+            aria-label="Previous slide"
+            title="Previous slide"
+            className="absolute left-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/70"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              goNextHero();
+            }}
+            aria-label="Next slide"
+            title="Next slide"
+            className="absolute right-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/70"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </>
+      )}
+
+      {/* Top Metadata + optional inside dots */}
+      <div className="absolute inset-x-5 top-4 flex items-center justify-between gap-3">
+        <HeroMetaPills
+          item={hero}
+          showQualityBadges={settings.showQualityBadges}
+          showRatings={settings.showRatings}
+        />
+
+        {showDotsInside && heroSlides.length > 1 && (
+          <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-2.5 py-1.5 backdrop-blur-md">
+            {heroSlides.map((slide, idx) => (
+              <button
+                key={`${slide.url}-${idx}`}
+                type="button"
+                aria-label={`Show spotlight ${idx + 1}`}
+                onClick={() => setHeroIndex(idx)}
+                className={`h-1.5 rounded-full transition-all ${
+                  idx === heroIndex
+                    ? 'w-4 bg-white'
+                    : 'w-1.5 bg-white/40 hover:bg-white/75'
+                }`}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom-left Frosted Play Button + Title & Bottom-right Heart Toggle */}
+      <div className="absolute inset-x-5 bottom-5 flex items-end justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-3.5">
+          <button
+            type="button"
+            disabled={heroBusy}
+            onClick={() => handleHeroPlay(hero)}
+            title="Play Now"
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/25 text-white shadow-lg backdrop-blur-md transition-all hover:scale-105 hover:bg-white/35 disabled:opacity-60"
+          >
+            {heroBusy ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
+            ) : (
+              <Play className="h-5 w-5 fill-current pl-0.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openMediaDetails(hero.apiName, hero.url, hero)}
+            className="group min-w-0 text-left"
+          >
+            <h1 className="truncate text-lg font-bold tracking-tight text-white drop-shadow transition-colors group-hover:text-[var(--accent-brand)] sm:text-2xl">
+              {hero.name}
+            </h1>
+            <p className="mt-0.5 flex items-center gap-2 text-xs text-white/75">
+              <span>{hero.apiName}</span>
+              <span>•</span>
+              <span className="underline-offset-2 group-hover:underline">
+                View details &amp; episodes
+              </span>
+            </p>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => toggleLibraryBookmark(hero)}
+          title={isHeroBookmarked ? 'Remove from Favorites' : 'Save to Favorites'}
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full backdrop-blur-md transition-all hover:scale-105 ${
+            isHeroBookmarked
+              ? 'bg-[var(--accent-brand)] text-[#14171C]'
+              : 'border border-white/25 bg-black/35 text-white hover:bg-white/20'
+          }`}
+        >
+          <Heart className={`h-4 w-4 ${isHeroBookmarked ? 'fill-current' : ''}`} />
+        </button>
+      </div>
+    </div>
+  );
+
+  const renderCategoryBar = (centered = false) => (
+    <div
+      className={`flex items-center gap-3 ${
+        centered ? 'justify-center' : ''
+      }`}
+    >
+      <div
+        className={`no-scrollbar flex items-center gap-2 overflow-x-auto py-0.5 ${
+          centered ? 'max-w-full justify-center' : 'flex-1'
+        }`}
+      >
+        {categories.map((cat) => {
+          const active = selectedCategory === cat;
+          return (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setSelectedCategory(cat)}
+              className={`shrink-0 rounded-full px-4 py-2 text-[13px] transition-all ${
+                active
+                  ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)] shadow-sm'
+                  : 'bg-[var(--bg-control)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
+              }`}
+            >
+              {cat}
+            </button>
+          );
+        })}
+      </div>
+
+      <button
+        type="button"
+        disabled={loading || refreshingManual}
+        onClick={handleManualRefresh}
+        title="Refresh home feed"
+        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-3.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white disabled:opacity-50"
+      >
+        <RefreshCw
+          className={`h-3.5 w-3.5 ${
+            loading || refreshingManual ? 'animate-spin text-[var(--accent-brand)]' : ''
+          }`}
+        />
+        <span className="hidden sm:inline">Refresh</span>
+      </button>
+    </div>
+  );
+
+  const renderSectionItems = (section: HomePageSection) => {
+    const forceGrid = uiLayout === 'dock' || selectedCategory !== 'All';
+    const forceShelf = uiLayout === 'topbar' && selectedCategory === 'All';
+    const useHorizontal = forceShelf || (!forceGrid && section.isHorizontal);
+
+    if (useHorizontal) {
+      return (
+        <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
+          {section.items.map((item, idx) => (
+            <MediaCard
+              key={`${item.url}-${idx}`}
+              item={item}
+              compact
+              onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
+            />
+          ))}
+        </div>
+      );
+    }
+
+    return (
+      <div className={`grid gap-4 ${gridColsClass}`}>
+        {section.items.map((item, idx) => (
+          <MediaCard
+            key={`${item.url}-${idx}`}
+            item={item}
+            onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
+          />
+        ))}
+      </div>
+    );
+  };
+
+  const renderRecommendedSection = () => {
+    if (selectedCategory !== 'All' || recommendedItems.length === 0) return null;
+    const useGrid = uiLayout === 'dock';
+
+    return (
+      <section className="space-y-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-[var(--accent-brand)]" />
+            <h2 className="text-base font-bold tracking-tight text-white">
+              Recommended For You
+            </h2>
+          </div>
+          <span className="text-xs text-[var(--text-secondary)]">
+            {watchHistory.length > 0 || library.length > 0
+              ? 'Based on your watch history & favorites'
+              : `Top picks from ${activeProvider}`}
+          </span>
+        </div>
+
+        {useGrid ? (
+          <div className={`grid gap-4 ${gridColsClass}`}>
+            {recommendedItems.map((item, idx) => (
+              <MediaCard
+                key={`rec-${item.url}-${idx}`}
+                item={item}
+                onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
+            {recommendedItems.map((item, idx) => (
+              <MediaCard
+                key={`rec-${item.url}-${idx}`}
+                item={item}
+                compact
+                onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  };
+
   return (
     <div className="h-full overflow-y-auto px-6 pt-2 pb-8 space-y-6">
-      {/* Stacked Peeking Hero Spotlight Carousel */}
-      {currentHero && (
+      {/* Dock: Centered pill filter bar sits at the very top */}
+      {uiLayout === 'dock' && renderCategoryBar(true)}
+
+      {/* Hero Spotlight Area — Distinct per layout */}
+      {currentHero && uiLayout === 'serivia' && (
         <section
           onMouseEnter={() => setHeroHovered(true)}
           onMouseLeave={() => setHeroHovered(false)}
           className="space-y-2.5"
         >
-          {/* Top-right Pagination Dots */}
           {heroSlides.length > 1 && (
             <div className="flex items-center justify-end gap-1.5 pr-2">
               {heroSlides.map((slide, idx) => (
@@ -474,154 +786,15 @@ export function HomePage() {
           )}
 
           <div className="flex items-center gap-3.5">
-            {/* Primary Spotlight Card */}
-            <div className="keep-dark-overlay relative h-[300px] sm:h-[330px] lg:h-[360px] min-w-0 flex-1 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-2xl ring-1 ring-white/[0.08]">
-              <ProxiedImage
-                src={currentHero.posterUrl}
-                referer={
-                  currentHero.posterHeaders?.Referer ??
-                  currentHero.posterHeaders?.referer
-                }
-                alt={currentHero.name}
-                className="h-full w-full object-cover transition-transform duration-700"
-              />
+            {renderOverlayHeroCard(currentHero, 'h-[300px] sm:h-[330px] lg:h-[360px]')}
 
-              {/* Rich readability scrims */}
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/35" />
-              <div className="absolute inset-0 bg-gradient-to-r from-black/65 via-transparent to-transparent" />
-
-              {/* Left & Right Hero Navigation Arrows */}
-              {heroSlides.length > 1 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      goPrevHero();
-                    }}
-                    aria-label="Previous slide"
-                    title="Previous slide"
-                    className="absolute left-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/70"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      goNextHero();
-                    }}
-                    aria-label="Next slide"
-                    title="Next slide"
-                    className="absolute right-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/70"
-                  >
-                    <ChevronRight className="h-4 w-4" />
-                  </button>
-                </>
-              )}
-
-              {/* Top-left Frosted Metadata Pills */}
-              <div className="absolute top-4 left-5 flex flex-wrap items-center gap-2">
-                {currentHero.tvType && (
-                  <span className="rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md">
-                    {currentHero.tvType}
-                  </span>
-                )}
-                {currentHero.year && (
-                  <span className="rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md">
-                    {currentHero.year}
-                  </span>
-                )}
-                {settings.showQualityBadges && currentHero.quality && (
-                  <span className="rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md">
-                    {currentHero.quality}
-                  </span>
-                )}
-                {settings.showRatings &&
-                  currentHero.rating != null &&
-                  currentHero.rating > 0 && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-black/45 px-3 py-1 text-[11px] font-semibold text-white backdrop-blur-md">
-                      <Star className="h-3 w-3 fill-[#F5B82E] text-[#F5B82E]" />
-                      {currentHero.rating.toFixed(1)}
-                    </span>
-                  )}
-                {currentHero.dubStatus && (
-                  <span className="rounded-full bg-black/45 px-3 py-1 text-[11px] font-medium text-[var(--accent-brand)] backdrop-blur-md">
-                    {currentHero.dubStatus}
-                  </span>
-                )}
-              </div>
-
-              {/* Bottom-left Frosted Play Button + Title & Bottom-right Heart Toggle */}
-              <div className="absolute inset-x-5 bottom-5 flex items-end justify-between gap-4">
-                <div className="flex min-w-0 items-center gap-3.5">
-                  <button
-                    type="button"
-                    disabled={heroBusy}
-                    onClick={() => handleHeroPlay(currentHero)}
-                    title="Play Now"
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/25 text-white shadow-lg backdrop-blur-md transition-all hover:scale-105 hover:bg-white/35 disabled:opacity-60"
-                  >
-                    {heroBusy ? (
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                    ) : (
-                      <Play className="h-5 w-5 fill-current pl-0.5" />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openMediaDetails(
-                        currentHero.apiName,
-                        currentHero.url,
-                        currentHero,
-                      )
-                    }
-                    className="min-w-0 text-left group"
-                  >
-                    <h1 className="truncate text-lg font-bold tracking-tight text-white drop-shadow sm:text-2xl group-hover:text-[var(--accent-brand)] transition-colors">
-                      {currentHero.name}
-                    </h1>
-                    <p className="mt-0.5 flex items-center gap-2 text-xs text-white/75">
-                      <span>{currentHero.apiName}</span>
-                      <span>•</span>
-                      <span className="underline-offset-2 group-hover:underline">
-                        View details & episodes
-                      </span>
-                    </p>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => toggleLibraryBookmark(currentHero)}
-                  title={
-                    isHeroBookmarked ? 'Remove from Favorites' : 'Save to Favorites'
-                  }
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full backdrop-blur-md transition-all hover:scale-105 ${
-                    isHeroBookmarked
-                      ? 'bg-[var(--accent-brand)] text-[#14171C]'
-                      : 'border border-white/25 bg-black/35 text-white hover:bg-white/20'
-                  }`}
-                >
-                  <Heart
-                    className={`h-4 w-4 ${isHeroBookmarked ? 'fill-current' : ''}`}
-                  />
-                </button>
-              </div>
-            </div>
-
-            {/* Stepped Peeking Cards on Right */}
             {peekOne && (
-              <div className="hidden md:flex items-center gap-3 shrink-0 w-[190px] lg:w-[250px]">
+              <div className="hidden w-[190px] shrink-0 items-center gap-3 md:flex lg:w-[250px]">
                 <button
                   type="button"
-                  onClick={() =>
-                    setHeroIndex((heroIndex + 1) % heroSlides.length)
-                  }
+                  onClick={() => setHeroIndex((heroIndex + 1) % heroSlides.length)}
                   title={`Next: ${peekOne.name}`}
-                  className="keep-dark-overlay group relative h-[265px] lg:h-[310px] w-[135px] lg:w-[175px] shrink-0 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-xl ring-1 ring-white/[0.08] transition-all duration-300 hover:scale-[1.02] hover:ring-white/25"
+                  className="keep-dark-overlay group relative h-[265px] w-[135px] shrink-0 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-xl ring-1 ring-white/[0.08] transition-all duration-300 hover:scale-[1.02] hover:ring-white/25 lg:h-[310px] lg:w-[175px]"
                 >
                   <ProxiedImage
                     src={peekOne.posterUrl}
@@ -633,7 +806,7 @@ export function HomePage() {
                     className="h-full w-full object-cover opacity-80 transition-opacity group-hover:opacity-100"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/20" />
-                  <span className="absolute bottom-3 left-3 right-3 truncate text-left text-xs font-semibold text-white/90">
+                  <span className="absolute right-3 bottom-3 left-3 truncate text-left text-xs font-semibold text-white/90">
                     {peekOne.name}
                   </span>
                 </button>
@@ -645,7 +818,7 @@ export function HomePage() {
                       setHeroIndex((heroIndex + 2) % heroSlides.length)
                     }
                     title={`Preview: ${peekTwo.name}`}
-                    className="keep-dark-overlay group relative h-[225px] lg:h-[265px] flex-1 min-w-[44px] overflow-hidden rounded-3xl bg-[var(--bg-card)] opacity-65 shadow-lg ring-1 ring-white/[0.06] transition-all duration-300 hover:opacity-95"
+                    className="keep-dark-overlay group relative h-[225px] min-w-[44px] flex-1 overflow-hidden rounded-3xl bg-[var(--bg-card)] opacity-65 shadow-lg ring-1 ring-white/[0.06] transition-all duration-300 hover:opacity-95 lg:h-[265px]"
                   >
                     <ProxiedImage
                       src={peekTwo.posterUrl}
@@ -665,43 +838,304 @@ export function HomePage() {
         </section>
       )}
 
-      {/* Category / Section Pill Bar + Refresh */}
-      <div className="flex items-center gap-3">
-        <div className="no-scrollbar flex flex-1 items-center gap-2 overflow-x-auto py-0.5">
-          {categories.map((cat) => {
-            const active = selectedCategory === cat;
-            return (
+      {currentHero && uiLayout === 'topbar' && (
+        <section
+          onMouseEnter={() => setHeroHovered(true)}
+          onMouseLeave={() => setHeroHovered(false)}
+        >
+          {renderOverlayHeroCard(currentHero, 'h-[380px]', true)}
+        </section>
+      )}
+
+      {currentHero && uiLayout === 'dock' && (
+        <section
+          onMouseEnter={() => setHeroHovered(true)}
+          onMouseLeave={() => setHeroHovered(false)}
+          className="grid grid-cols-1 overflow-hidden rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] shadow-xl md:grid-cols-12"
+        >
+          <div className="flex flex-col justify-between gap-5 p-6 md:col-span-5 lg:p-8">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-brand)]">
+                  Spotlight
+                </span>
+                {heroSlides.length > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={goPrevHero}
+                      aria-label="Previous slide"
+                      className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={goNextHero}
+                      aria-label="Next slide"
+                      className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <HeroMetaPills
+                item={currentHero}
+                showQualityBadges={settings.showQualityBadges}
+                showRatings={settings.showRatings}
+                surface="card"
+              />
+            </div>
+
+            <div className="space-y-2">
               <button
-                key={cat}
                 type="button"
-                onClick={() => setSelectedCategory(cat)}
-                className={`shrink-0 rounded-full px-4 py-2 text-[13px] transition-all ${
-                  active
-                    ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)] shadow-sm'
-                    : 'bg-[var(--bg-control)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
+                onClick={() =>
+                  openMediaDetails(
+                    currentHero.apiName,
+                    currentHero.url,
+                    currentHero,
+                  )
+                }
+                className="group block w-full text-left"
+              >
+                <h1 className="line-clamp-2 text-2xl font-bold tracking-tight text-white transition-colors group-hover:text-[var(--accent-brand)] lg:text-3xl">
+                  {currentHero.name}
+                </h1>
+              </button>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Source: {currentHero.apiName}
+              </p>
+
+              {heroSlides.length > 1 && (
+                <div className="flex items-center gap-1.5 pt-2">
+                  {heroSlides.map((slide, idx) => (
+                    <button
+                      key={`${slide.url}-${idx}`}
+                      type="button"
+                      aria-label={`Show spotlight ${idx + 1}`}
+                      onClick={() => setHeroIndex(idx)}
+                      className={`h-1.5 rounded-full transition-all ${
+                        idx === heroIndex
+                          ? 'w-5 bg-[var(--accent-brand)]'
+                          : 'w-1.5 bg-[var(--bg-control-hover)] hover:bg-[var(--text-muted)]'
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                disabled={heroBusy}
+                onClick={() => handleHeroPlay(currentHero)}
+                className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-5 py-2.5 text-xs font-semibold text-[#14171C] shadow-md transition-colors hover:bg-[var(--accent-brand-hover)] disabled:opacity-60"
+              >
+                {heroBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Play className="h-4 w-4 fill-current" />
+                )}
+                Play Now
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  openMediaDetails(
+                    currentHero.apiName,
+                    currentHero.url,
+                    currentHero,
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-[var(--bg-control-hover)]"
+              >
+                Details
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => toggleLibraryBookmark(currentHero)}
+                title={
+                  isHeroBookmarked
+                    ? 'Remove from Favorites'
+                    : 'Save to Favorites'
+                }
+                className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                  isHeroBookmarked
+                    ? 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]'
+                    : 'bg-[var(--bg-control)] text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
                 }`}
               >
-                {cat}
+                <Heart
+                  className={`h-4 w-4 ${isHeroBookmarked ? 'fill-current' : ''}`}
+                />
               </button>
-            );
-          })}
-        </div>
+            </div>
+          </div>
 
-        <button
-          type="button"
-          disabled={loading || refreshingManual}
-          onClick={handleManualRefresh}
-          title="Refresh home feed"
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-3.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white disabled:opacity-50"
+          <div className="keep-dark-overlay relative min-h-[240px] md:col-span-7 md:min-h-[340px]">
+            <ProxiedImage
+              src={currentHero.posterUrl}
+              referer={
+                currentHero.posterHeaders?.Referer ??
+                currentHero.posterHeaders?.referer
+              }
+              alt={currentHero.name}
+              className="h-full w-full object-cover"
+            />
+            <div className="pointer-events-none absolute inset-y-0 left-0 hidden w-24 bg-gradient-to-r from-[var(--bg-sidebar)] to-transparent md:block" />
+          </div>
+        </section>
+      )}
+
+      {currentHero && uiLayout === 'bento' && (
+        <section
+          onMouseEnter={() => setHeroHovered(true)}
+          onMouseLeave={() => setHeroHovered(false)}
+          className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12"
         >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${
-              loading || refreshingManual ? 'animate-spin text-[var(--accent-brand)]' : ''
-            }`}
-          />
-          <span className="hidden sm:inline">Refresh</span>
-        </button>
-      </div>
+          {/* Left 2/3 Wide Hero Spotlight */}
+          <div className="lg:col-span-8">
+            {renderOverlayHeroCard(currentHero, 'h-[340px] lg:h-[380px]', true)}
+          </div>
+
+          {/* Right 1/3 Interactive Continue Watching & Up Next Panel */}
+          <aside className="flex h-[340px] flex-col rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] p-4 shadow-xl lg:col-span-4 lg:h-[380px]">
+            <div className="mb-3 flex items-center justify-between gap-2 px-1">
+              <div className="flex items-center gap-2">
+                <Clapperboard className="h-4 w-4 text-[var(--accent-brand)]" />
+                <h2 className="text-sm font-bold tracking-tight text-white">
+                  Continue Watching &amp; Up Next
+                </h2>
+              </div>
+              {watchHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('library')}
+                  className="text-[11px] font-medium text-[var(--text-secondary)] hover:text-white"
+                >
+                  Library
+                </button>
+              )}
+            </div>
+
+            <div className="no-scrollbar flex-1 space-y-2.5 overflow-y-auto pr-0.5">
+              {watchHistory.slice(0, 3).map((wp) => {
+                const pct =
+                  wp.durationSecs > 0
+                    ? Math.min(
+                        100,
+                        Math.max(
+                          2,
+                          Math.round((wp.positionSecs / wp.durationSecs) * 100),
+                        ),
+                      )
+                    : 0;
+                const tag =
+                  wp.season != null && wp.episode != null
+                    ? `S${wp.season}.E${wp.episode}`
+                    : wp.durationSecs > 0
+                    ? `${formatDuration(Math.max(0, wp.durationSecs - wp.positionSecs))} left`
+                    : formatDuration(wp.positionSecs);
+
+                return (
+                  <button
+                    key={wp.id}
+                    type="button"
+                    onClick={() => openResumeModal(wp)}
+                    className="group flex w-full items-center gap-3 rounded-2xl border border-white/[0.06] bg-[var(--bg-stage)] p-2 text-left transition-all hover:border-white/20 hover:bg-[var(--bg-control)]"
+                  >
+                    <div className="keep-dark-overlay relative h-12 w-20 shrink-0 overflow-hidden rounded-xl bg-[var(--bg-control)]">
+                      <ProxiedImage
+                        src={wp.posterUrl}
+                        alt={wp.title}
+                        className="h-full w-full object-cover opacity-85 transition-transform duration-300 group-hover:scale-105"
+                      />
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/35">
+                        <Play className="h-3.5 w-3.5 fill-current text-white" />
+                      </span>
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="truncate text-xs font-semibold text-white">
+                        {wp.title}
+                      </p>
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)]">
+                        <span className="truncate">{tag}</span>
+                        {pct > 0 && <span className="tabular-nums">{pct}%</span>}
+                      </div>
+                      {pct > 0 && (
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent-brand)]"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+
+              {bentoUpNextItems
+                .slice(0, Math.max(1, 4 - Math.min(3, watchHistory.length)))
+                .map((item, idx) => (
+                  <button
+                    key={`bento-next-${item.url}-${idx}`}
+                    type="button"
+                    onClick={() => openMediaDetails(item.apiName, item.url, item)}
+                    className="group flex w-full items-center gap-3 rounded-2xl border border-white/[0.06] bg-[var(--bg-stage)] p-2 text-left transition-all hover:border-white/20 hover:bg-[var(--bg-control)]"
+                  >
+                    <div className="keep-dark-overlay relative h-12 w-20 shrink-0 overflow-hidden rounded-xl bg-[var(--bg-control)]">
+                      <ProxiedImage
+                        src={item.posterUrl}
+                        referer={
+                          item.posterHeaders?.Referer ??
+                          item.posterHeaders?.referer
+                        }
+                        alt={item.name}
+                        className="h-full w-full object-cover opacity-90 transition-transform duration-300 group-hover:scale-105"
+                      />
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[var(--accent-brand)]">
+                          Up Next
+                        </span>
+                        {item.year && (
+                          <span className="text-[10px] text-[var(--text-muted)]">
+                            {item.year}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 truncate text-xs font-semibold text-white group-hover:text-[var(--accent-brand)]">
+                        {item.name}
+                      </p>
+                    </div>
+
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-white" />
+                  </button>
+                ))}
+
+              {watchHistory.length === 0 && bentoUpNextItems.length === 0 && (
+                <div className="flex h-full items-center justify-center rounded-2xl border border-dashed border-white/[0.07] p-4 text-center text-xs text-[var(--text-muted)]">
+                  Start watching to track your progress and queue up next titles.
+                </div>
+              )}
+            </div>
+          </aside>
+        </section>
+      )}
+
+      {/* Non-dock layouts show category pill bar below hero */}
+      {uiLayout !== 'dock' && renderCategoryBar(false)}
 
       {/* Feed Content */}
       {loading ? (
@@ -731,15 +1165,35 @@ export function HomePage() {
           No items returned by {activeProvider}. Try refreshing or switching providers.
         </div>
       ) : (
-        <div className="space-y-8">
+        <div
+          className={
+            uiLayout === 'bento'
+              ? 'divide-y divide-[var(--border-hairline)] space-y-7'
+              : 'space-y-8'
+          }
+        >
           {visibleSections.map((section, sectionIdx) => (
-            <div key={section.name} className="space-y-8">
+            <div
+              key={section.name}
+              className={
+                uiLayout === 'bento'
+                  ? 'space-y-7 pt-7 first:pt-0'
+                  : 'space-y-8'
+              }
+            >
               <section className="space-y-3.5">
                 {selectedCategory === 'All' && (
                   <div className="flex items-center justify-between">
-                    <h2 className="text-base font-bold tracking-tight text-white">
-                      {section.name}
-                    </h2>
+                    <div className="flex items-baseline gap-2.5">
+                      {uiLayout === 'bento' && (
+                        <span className="font-mono text-[11px] font-semibold text-[var(--accent-brand)]">
+                          {String(sectionIdx + 1).padStart(2, '0')}
+                        </span>
+                      )}
+                      <h2 className="text-base font-bold tracking-tight text-white">
+                        {section.name}
+                      </h2>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setSelectedCategory(section.name)}
@@ -750,64 +1204,25 @@ export function HomePage() {
                   </div>
                 )}
 
-                {section.isHorizontal && selectedCategory === 'All' ? (
-                  <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
-                    {section.items.map((item, idx) => (
-                      <MediaCard
-                        key={`${item.url}-${idx}`}
-                        item={item}
-                        compact
-                        onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <div className={`grid gap-4 ${gridColsClass}`}>
-                    {section.items.map((item, idx) => (
-                      <MediaCard
-                        key={`${item.url}-${idx}`}
-                        item={item}
-                        onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
-                      />
-                    ))}
-                  </div>
-                )}
+                {renderSectionItems(section)}
               </section>
 
-              {selectedCategory === 'All' &&
-                sectionIdx === 0 &&
-                recommendedItems.length > 0 && (
-                  <section className="space-y-3.5">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2">
-                        <Sparkles className="h-4 w-4 text-[var(--accent-brand)]" />
-                        <h2 className="text-base font-bold tracking-tight text-white">
-                          Recommended For You
-                        </h2>
-                      </div>
-                      <span className="text-xs text-[var(--text-secondary)]">
-                        {watchHistory.length > 0 || library.length > 0
-                          ? 'Based on your watch history & favorites'
-                          : `Top picks from ${activeProvider}`}
-                      </span>
-                    </div>
-                    <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
-                      {recommendedItems.map((item, idx) => (
-                        <MediaCard
-                          key={`rec-${item.url}-${idx}`}
-                          item={item}
-                          compact
-                          onSelect={(it) => openMediaDetails(it.apiName, it.url, it)}
-                        />
-                      ))}
-                    </div>
-                  </section>
-                )}
+              {selectedCategory === 'All' && sectionIdx === 0 && (
+                <div
+                  className={
+                    uiLayout === 'bento'
+                      ? 'border-t border-[var(--border-hairline)] pt-7'
+                      : ''
+                  }
+                >
+                  {renderRecommendedSection()}
+                </div>
+              )}
             </div>
           ))}
 
           {hasNext && (
-            <div className="flex justify-center pt-2 pb-4">
+            <div className="flex justify-center pt-4 pb-4">
               <button
                 type="button"
                 disabled={loadingMore}

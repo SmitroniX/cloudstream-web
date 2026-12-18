@@ -19,6 +19,7 @@ use tracing::warn;
 use crate::native_player::{NativePlayerAvailability, NativePlayerOpenRequest};
 use crate::player;
 use crate::state::{AppState, RuntimeBootState};
+use crate::updater::{self, UpdateCheckResult};
 
 fn err_str(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
@@ -850,6 +851,28 @@ pub async fn take_pending_deep_link(state: State<'_, AppState>) -> Result<Option
         .lock()
         .map_err(|e| format!("Deep link lock poisoned: {e}"))?;
     Ok(guard.take())
+}
+
+#[tauri::command]
+pub fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+pub async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
+    let client = state.http_client();
+    updater::check_latest_release(&client).await
+}
+
+#[tauri::command]
+pub async fn download_and_install_update(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+    asset_name: String,
+) -> Result<String, String> {
+    let client = state.http_client();
+    updater::download_and_install(&app_handle, &client, &download_url, &asset_name).await
 }
 
 fn register_protocol_handler_blocking() -> anyhow::Result<String> {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import {
   ArchiveRestore,
+  ArrowUpCircle,
   Captions,
   Check,
   ChevronDown,
@@ -25,6 +26,7 @@ import {
   Upload,
 } from 'lucide-react';
 import * as api from '../api/tauri';
+import { CHECK_UPDATE_EVENT } from '../components/UpdateModal';
 import { useApp } from '../context/AppContext';
 import type {
   AppSettings,
@@ -41,6 +43,7 @@ import type {
   SubtitleEdgeStyle,
   SubtitleFontFamily,
   ThemeName,
+  UiLayout,
 } from '../types/cloudstream';
 import { extractErrorMessage, formatBytes } from '../utils/format';
 
@@ -77,6 +80,125 @@ const PLAYER_MODES: Array<{ id: PlayerMode; label: string; desc: string }> = [
   { id: 'vlc', label: 'VLC Media Player', desc: 'External VLC launcher' },
   { id: 'custom', label: 'Custom Executable', desc: 'User-defined binary path' },
 ];
+
+const UI_LAYOUTS: Array<{
+  id: UiLayout;
+  label: string;
+  desc: string;
+}> = [
+  {
+    id: 'serivia',
+    label: 'Classic Cinema',
+    desc: 'Left sidebar with Continue Watching + peeking hero',
+  },
+  {
+    id: 'topbar',
+    label: 'Streamline Top-Nav',
+    desc: 'Inline top navigation + widescreen horizontal shelves',
+  },
+  {
+    id: 'dock',
+    label: 'Floating Dock',
+    desc: 'Floating icon rail + split hero + clean poster grid',
+  },
+  {
+    id: 'bento',
+    label: 'Editorial Bento',
+    desc: 'Top nav + 2/3 spotlight & 1/3 Up Next bento panel',
+  },
+];
+
+function LayoutWireframe({ layoutId }: { layoutId: UiLayout }) {
+  if (layoutId === 'serivia') {
+    return (
+      <div className="flex h-14 w-full gap-1.5 rounded-xl border border-white/[0.08] bg-[var(--bg-stage)] p-1.5">
+        <div className="flex w-5 flex-col gap-1 rounded-md bg-[var(--bg-control)] p-1">
+          <div className="h-1.5 w-full rounded-sm bg-[var(--accent-brand)]" />
+          <div className="h-1 w-full rounded-sm bg-white/15" />
+          <div className="h-1 w-3/4 rounded-sm bg-white/15" />
+          <div className="mt-auto h-2.5 w-full rounded-sm bg-white/15" />
+        </div>
+        <div className="flex flex-1 flex-col gap-1.5">
+          <div className="flex flex-1 gap-1">
+            <div className="flex-1 rounded-md bg-[var(--bg-control)]" />
+            <div className="w-3 rounded-md bg-[var(--bg-control)] opacity-60" />
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            <div className="h-2.5 rounded-sm bg-[var(--bg-control)]" />
+            <div className="h-2.5 rounded-sm bg-[var(--bg-control)]" />
+            <div className="h-2.5 rounded-sm bg-[var(--bg-control)]" />
+            <div className="h-2.5 rounded-sm bg-[var(--bg-control)]" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (layoutId === 'topbar') {
+    return (
+      <div className="flex h-14 w-full flex-col gap-1.5 rounded-xl border border-white/[0.08] bg-[var(--bg-stage)] p-1.5">
+        <div className="flex h-2.5 items-center gap-1 rounded-full bg-[var(--bg-control)] px-1.5">
+          <div className="h-1 w-2.5 rounded-full bg-[var(--accent-brand)]" />
+          <div className="h-1 w-3 rounded-full bg-white/20" />
+          <div className="h-1 w-3 rounded-full bg-white/20" />
+          <div className="h-1 w-3 rounded-full bg-white/20" />
+        </div>
+        <div className="flex-1 rounded-md bg-[var(--bg-control)]" />
+        <div className="grid grid-cols-5 gap-1">
+          <div className="h-2 rounded-sm bg-[var(--bg-control)]" />
+          <div className="h-2 rounded-sm bg-[var(--bg-control)]" />
+          <div className="h-2 rounded-sm bg-[var(--bg-control)]" />
+          <div className="h-2 rounded-sm bg-[var(--bg-control)]" />
+          <div className="h-2 rounded-sm bg-[var(--bg-control)]" />
+        </div>
+      </div>
+    );
+  }
+
+  if (layoutId === 'dock') {
+    return (
+      <div className="flex h-14 w-full gap-1.5 rounded-xl border border-white/[0.08] bg-[var(--bg-stage)] p-1.5">
+        <div className="flex w-3 flex-col items-center gap-1 rounded-lg border border-white/10 bg-[var(--bg-control)] py-1">
+          <div className="h-1.5 w-1.5 rounded-full bg-[var(--accent-brand)]" />
+          <div className="h-1 w-1 rounded-full bg-white/20" />
+          <div className="h-1 w-1 rounded-full bg-white/20" />
+        </div>
+        <div className="flex flex-1 flex-col gap-1.5">
+          <div className="mx-auto h-1.5 w-14 rounded-full bg-[var(--bg-control)]" />
+          <div className="grid flex-1 grid-cols-2 gap-1 rounded-md bg-[var(--bg-control)] p-1">
+            <div className="rounded-sm bg-[var(--bg-stage)]" />
+            <div className="rounded-sm bg-[var(--accent-brand-soft)]" />
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            <div className="h-2 rounded-sm bg-[var(--bg-control)]" />
+            <div className="h-2 rounded-sm bg-[var(--bg-control)]" />
+            <div className="h-2 rounded-sm bg-[var(--bg-control)]" />
+            <div className="h-2 rounded-sm bg-[var(--bg-control)]" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-14 w-full flex-col gap-1.5 rounded-xl border border-white/[0.08] bg-[var(--bg-stage)] p-1.5">
+      <div className="flex h-2.5 items-center gap-1 rounded-full bg-[var(--bg-control)] px-1.5">
+        <div className="h-1 w-2.5 rounded-full bg-[var(--accent-brand)]" />
+        <div className="h-1 w-3 rounded-full bg-white/20" />
+        <div className="h-1 w-3 rounded-full bg-white/20" />
+      </div>
+      <div className="grid flex-1 grid-cols-3 gap-1.5">
+        <div className="col-span-2 rounded-md bg-[var(--bg-control)]" />
+        <div className="flex flex-col gap-1 rounded-md bg-[var(--bg-control)] p-1">
+          <div className="h-1.5 w-full rounded-sm bg-[var(--accent-brand)]/60" />
+          <div className="h-1.5 w-full rounded-sm bg-white/15" />
+          <div className="h-1.5 w-full rounded-sm bg-white/15" />
+        </div>
+      </div>
+      <div className="h-1.5 w-full border-t border-white/[0.08]" />
+    </div>
+  );
+}
 
 const THEMES: Array<{
   id: ThemeName;
@@ -143,6 +265,8 @@ export function SettingsPage() {
     settings,
     updateSettings,
     setThemeMode,
+    uiLayout,
+    setUiLayout,
     runtimeStatus,
     refreshRuntimeAndProviders,
     refreshLibrary,
@@ -166,11 +290,25 @@ export function SettingsPage() {
   const [registeringProtocol, setRegisteringProtocol] = useState(false);
   const [restartingRuntime, setRestartingRuntime] = useState(false);
   const [showAdvancedEngine, setShowAdvancedEngine] = useState(false);
+  const [appVersion, setAppVersion] = useState<string>('');
 
   useEffect(() => {
     setDraft(settings);
     setLanguagesText(settings.preferredLanguages.join(', '));
   }, [settings]);
+
+  useEffect(() => {
+    setDraft((prev) =>
+      prev.uiLayout === uiLayout ? prev : { ...prev, uiLayout },
+    );
+  }, [uiLayout]);
+
+  useEffect(() => {
+    api
+      .getAppVersion()
+      .then((ver) => setAppVersion(ver))
+      .catch(() => {});
+  }, []);
 
   const scanPlayers = useCallback(async () => {
     setDetecting(true);
@@ -438,76 +576,130 @@ export function SettingsPage() {
         <div className="flex-1 overflow-y-auto p-6">
           <div className="mx-auto max-w-3xl space-y-6">
             {activeSection === 'general' && (
-              <section className="space-y-5 rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-6">
-                <h2 className="text-base font-bold text-white">General Preferences</h2>
+              <div className="space-y-6">
+                <section className="space-y-5 rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-6">
+                  <h2 className="text-base font-bold text-white">General Preferences</h2>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                      Startup Tab
-                    </label>
-                    <select
-                      value={draft.startupTab}
-                      onChange={(e) =>
-                        setDraft((p) => ({
-                          ...p,
-                          startupTab: e.target.value as StartupTab,
-                        }))
-                      }
-                      className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
-                    >
-                      <option value="home" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Home</option>
-                      <option value="search" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Search</option>
-                      <option value="library" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Favorites / Library</option>
-                    </select>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                        Startup Tab
+                      </label>
+                      <select
+                        value={draft.startupTab}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            startupTab: e.target.value as StartupTab,
+                          }))
+                        }
+                        className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
+                      >
+                        <option value="home" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Home</option>
+                        <option value="search" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Search</option>
+                        <option value="library" className="bg-[var(--bg-stage)] text-[var(--text-primary)]">Favorites / Library</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                        Primary Language Code
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.preferredLanguage}
+                        onChange={(e) =>
+                          setDraft((p) => ({ ...p, preferredLanguage: e.target.value }))
+                        }
+                        placeholder="en"
+                        className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
+                      />
+                    </div>
                   </div>
 
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                      Primary Language Code
+                      Preferred Provider Languages (comma-separated)
                     </label>
                     <input
                       type="text"
-                      value={draft.preferredLanguage}
-                      onChange={(e) =>
-                        setDraft((p) => ({ ...p, preferredLanguage: e.target.value }))
-                      }
-                      placeholder="en"
+                      value={languagesText}
+                      onChange={(e) => setLanguagesText(e.target.value)}
+                      placeholder="en, hi, ja"
                       className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
                     />
                   </div>
-                </div>
 
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                    Preferred Provider Languages (comma-separated)
+                  <label className="flex cursor-pointer items-center justify-between rounded-2xl bg-[var(--bg-stage)] px-4 py-3 text-xs">
+                    <div>
+                      <p className="font-medium text-white">Confirm before exiting</p>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Prompt before closing when downloads or playback are active.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={draft.confirmOnExit}
+                      onChange={(e) =>
+                        setDraft((p) => ({ ...p, confirmOnExit: e.target.checked }))
+                      }
+                      className="h-4 w-4 accent-[#F5B82E]"
+                    />
                   </label>
-                  <input
-                    type="text"
-                    value={languagesText}
-                    onChange={(e) => setLanguagesText(e.target.value)}
-                    placeholder="en, hi, ja"
-                    className="h-10 w-full rounded-xl bg-[var(--bg-control)] px-3.5 text-xs text-white focus:outline-none"
-                  />
-                </div>
+                </section>
 
-                <label className="flex cursor-pointer items-center justify-between rounded-2xl bg-[var(--bg-stage)] px-4 py-3 text-xs">
-                  <div>
-                    <p className="font-medium text-white">Confirm before exiting</p>
-                    <p className="text-[11px] text-[var(--text-muted)]">
-                      Prompt before closing when downloads or playback are active.
-                    </p>
+                {/* App Updates Card */}
+                <section className="space-y-4 rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-6">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2.5">
+                        <h2 className="text-base font-bold text-white">App Updates</h2>
+                        {appVersion && (
+                          <span className="rounded-full bg-[var(--accent-brand-soft)] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent-brand)]">
+                            v{appVersion}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                        Check GitHub Releases for new CloudStream Desktop builds and installers.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.dispatchEvent(new CustomEvent(CHECK_UPDATE_EVENT))
+                      }
+                      className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-control)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--bg-control-hover)]"
+                    >
+                      <ArrowUpCircle className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+                      Check for Updates
+                    </button>
                   </div>
-                  <input
-                    type="checkbox"
-                    checked={draft.confirmOnExit}
-                    onChange={(e) =>
-                      setDraft((p) => ({ ...p, confirmOnExit: e.target.checked }))
-                    }
-                    className="h-4 w-4 accent-[#F5B82E]"
-                  />
-                </label>
-              </section>
+
+                  <label className="flex cursor-pointer items-center justify-between rounded-2xl bg-[var(--bg-stage)] px-4 py-3 text-xs">
+                    <div>
+                      <p className="font-medium text-white">
+                        Automatically check for updates on launch
+                      </p>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Quietly notify when a newer release is published on GitHub.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={draft.autoCheckUpdates}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          autoCheckUpdates: e.target.checked,
+                        }))
+                      }
+                      className="h-4 w-4 accent-[#F5B82E]"
+                    />
+                  </label>
+                </section>
+              </div>
             )}
 
             {activeSection === 'player' && (
@@ -1024,50 +1216,103 @@ export function SettingsPage() {
             )}
 
             {activeSection === 'layout' && (
-              <section className="space-y-5 rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-6">
+              <section className="space-y-6 rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-6">
                 <div className="flex items-center gap-2">
                   <Palette className="h-4 w-4 text-[var(--accent-brand)]" />
                   <h2 className="text-base font-bold text-white">Theme & Layout</h2>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  {THEMES.map((t) => {
-                    const active = draft.theme === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setDraft((p) => ({ ...p, theme: t.id }));
-                          setThemeMode(t.id);
-                        }}
-                        className={`rounded-2xl border p-3.5 text-left transition-all ${
-                          active
-                            ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]'
-                            : 'border-white/[0.06] bg-[var(--bg-stage)] hover:border-white/20'
-                        }`}
-                      >
-                        <div className="mb-2.5 flex items-center justify-between">
-                          <div className="flex items-center gap-1.5">
-                            {t.swatches.map((hex, i) => (
-                              <span
-                                key={i}
-                                className="h-4 w-4 rounded-full border border-white/15"
-                                style={{ backgroundColor: hex }}
-                              />
-                            ))}
+                {/* 4-Card Visual Wireframe Interface Layout Selector */}
+                <div className="space-y-2.5">
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                      Interface Layout
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      Switch navigation style and home showcase layout instantly.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {UI_LAYOUTS.map((layout) => {
+                      const active = draft.uiLayout === layout.id;
+                      return (
+                        <button
+                          key={layout.id}
+                          type="button"
+                          onClick={() => {
+                            setDraft((p) => ({ ...p, uiLayout: layout.id }));
+                            setUiLayout(layout.id);
+                          }}
+                          className={`rounded-2xl border p-3.5 text-left transition-all ${
+                            active
+                              ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]'
+                              : 'border-white/[0.06] bg-[var(--bg-stage)] hover:border-white/20'
+                          }`}
+                        >
+                          <div className="mb-3">
+                            <LayoutWireframe layoutId={layout.id} />
                           </div>
-                          {active && (
-                            <Check className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
-                          )}
-                        </div>
-                        <p className="text-xs font-semibold text-white">{t.label}</p>
-                        <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                          {t.desc}
-                        </p>
-                      </button>
-                    );
-                  })}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-white">
+                              {layout.label}
+                            </span>
+                            {active && (
+                              <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                            {layout.desc}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Color Theme
+                  </h3>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {THEMES.map((t) => {
+                      const active = draft.theme === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setDraft((p) => ({ ...p, theme: t.id }));
+                            setThemeMode(t.id);
+                          }}
+                          className={`rounded-2xl border p-3.5 text-left transition-all ${
+                            active
+                              ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]'
+                              : 'border-white/[0.06] bg-[var(--bg-stage)] hover:border-white/20'
+                          }`}
+                        >
+                          <div className="mb-2.5 flex items-center justify-between">
+                            <div className="flex items-center gap-1.5">
+                              {t.swatches.map((hex, i) => (
+                                <span
+                                  key={i}
+                                  className="h-4 w-4 rounded-full border border-white/15"
+                                  style={{ backgroundColor: hex }}
+                                />
+                              ))}
+                            </div>
+                            {active && (
+                              <Check className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+                            )}
+                          </div>
+                          <p className="text-xs font-semibold text-white">{t.label}</p>
+                          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                            {t.desc}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

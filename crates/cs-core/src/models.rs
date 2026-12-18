@@ -125,6 +125,10 @@ fn default_jvm_max_heap_mb() -> u32 {
     512
 }
 
+fn default_ui_layout() -> String {
+    "serivia".to_string()
+}
+
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     T: Default + Deserialize<'de>,
@@ -587,6 +591,14 @@ pub struct AppSettings {
     #[serde(default = "default_jvm_max_heap_mb")]
     pub jvm_max_heap_mb: u32,
 
+    // Layout & Updates
+    #[serde(default = "default_ui_layout")]
+    pub ui_layout: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
+
     // Onboarding
     #[serde(default)]
     pub has_completed_onboarding: bool,
@@ -651,6 +663,11 @@ impl Default for AppSettings {
 
             java_path: None,
             jvm_max_heap_mb: default_jvm_max_heap_mb(),
+
+            ui_layout: default_ui_layout(),
+            auto_check_updates: true,
+            skipped_update_version: None,
+
             has_completed_onboarding: false,
         }
     }

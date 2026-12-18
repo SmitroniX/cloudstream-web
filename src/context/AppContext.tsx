@@ -25,6 +25,7 @@ import {
   type StreamLinkFoundEvent,
   type SubtitleTrack,
   type ThemeName,
+  type UiLayout,
   type WatchProgress,
 } from '../types/cloudstream';
 import { extractErrorMessage } from '../utils/format';
@@ -85,10 +86,13 @@ interface AppContextValue {
   runtimeStatus: RuntimeStatus | null;
   runtimeBootState: RuntimeBootState;
   settings: AppSettings;
+  settingsLoaded: boolean;
   updateSettings: (next: AppSettings) => Promise<void>;
   effectiveTheme: 'light' | 'dark' | 'amoled' | 'slate';
   setThemeMode: (mode: ThemeName) => void;
   cycleThemeMode: () => void;
+  uiLayout: UiLayout;
+  setUiLayout: (layout: UiLayout) => void;
   sidebarMode: SidebarMode;
   cycleSidebarMode: () => void;
   library: LibraryItem[];
@@ -137,6 +141,20 @@ interface NavHistoryEntry {
 }
 
 const ACTIVE_PROVIDER_STORAGE_KEY = 'cs_active_provider';
+
+const VALID_UI_LAYOUTS: ReadonlySet<UiLayout> = new Set([
+  'serivia',
+  'topbar',
+  'dock',
+  'bento',
+]);
+
+function normalizeUiLayout(layout?: string | null): UiLayout {
+  if (layout && VALID_UI_LAYOUTS.has(layout as UiLayout)) {
+    return layout as UiLayout;
+  }
+  return 'serivia';
+}
 
 function readStoredActiveProvider(): string {
   try {
@@ -240,6 +258,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     percent: 10,
   });
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState<boolean>(false);
   const [library, setLibrary] = useState<LibraryItem[]>([]);
   const [watchHistory, setWatchHistory] = useState<WatchProgress[]>([]);
   const [selectedMedia, setSelectedMediaState] = useState<SelectedMedia | null>(null);
@@ -432,6 +451,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.theme = effectiveTheme;
   }, [effectiveTheme]);
 
+  const uiLayout = normalizeUiLayout(settings.uiLayout);
+
+  // Apply active UI layout to document root
+  useEffect(() => {
+    document.documentElement.dataset.layout = uiLayout;
+  }, [uiLayout]);
+
+  const setUiLayout = useCallback(
+    (layout: UiLayout) => {
+      const normalized = normalizeUiLayout(layout);
+      document.documentElement.dataset.layout = normalized;
+      const next: AppSettings = { ...settingsRef.current, uiLayout: normalized };
+      settingsRef.current = next;
+      setSettings(next);
+      updateSettings(next).catch(() => {});
+    },
+    [updateSettings],
+  );
+
   const setThemeMode = useCallback(
     (mode: ThemeName) => {
       const next: AppSettings = { ...settingsRef.current, theme: mode };
@@ -543,7 +581,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        setSettingsLoaded(true);
+      });
   }, [openRepoPreview, refreshLibrary, refreshRuntimeAndProviders, refreshWatchHistory]);
 
   // Listen to Tauri events ("runtime-status", "plugins-loaded", and "deep-link-repo")
@@ -781,10 +822,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         runtimeStatus,
         runtimeBootState,
         settings,
+        settingsLoaded,
         updateSettings,
         effectiveTheme,
         setThemeMode,
         cycleThemeMode,
+        uiLayout,
+        setUiLayout,
         sidebarMode,
         cycleSidebarMode,
         library,
