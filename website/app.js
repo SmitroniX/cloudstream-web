@@ -508,12 +508,191 @@
     }
   }
 
+  /* Homepage Interactive Repositories Showcase */
+  function escapeHtmlHome(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function initHomeRepos() {
+    const grid = $("#homeReposGrid");
+    const countEl = $("#homeRepoCount");
+    const searchInput = $("#homeRepoSearch");
+    const pills = $$("[data-home-repo-filter]");
+    const catalog = Array.isArray(window.CS_REPOS_CATALOG) ? window.CS_REPOS_CATALOG : [];
+    if (!grid || catalog.length === 0) return;
+
+    const FEATURED_CODES = new Set(["raghav", "cspr", "megarepo", "phisherrepo", "csx", "cncv"]);
+    let mode = "featured";
+    let query = "";
+
+    function pickList() {
+      const q = query.trim().toLowerCase();
+      if (q) {
+        return catalog.filter((r) => {
+          const hay = [
+            r.name,
+            r.description,
+            r.shortcode,
+            r.language,
+            r.url,
+            ...(r.badges || []),
+            ...(r.extensions || []),
+          ]
+            .join(" ")
+            .toLowerCase();
+          return hay.includes(q);
+        });
+      }
+      if (mode === "featured") {
+        const picked = catalog.filter(
+          (r) =>
+            FEATURED_CODES.has((r.shortcode || "").toLowerCase()) ||
+            r.name.toLowerCase().includes("hexated")
+        );
+        return picked.slice(0, 6);
+      }
+      if (mode === "active") {
+        return catalog.filter((r) => !r.archived).slice(0, 12);
+      }
+      return catalog.slice(0, 12);
+    }
+
+    function renderHomeRepos() {
+      const list = pickList();
+      const q = query.trim().toLowerCase();
+      const totalExts = catalog.reduce((s, r) => s + (r.extensionCount || 0), 0);
+
+      if (countEl) {
+        if (q) {
+          countEl.textContent = `Found ${list.length} matching of ${catalog.length} repositories`;
+        } else if (mode === "featured") {
+          countEl.textContent = `Showing ${list.length} featured of ${catalog.length} repositories · ${totalExts} extensions`;
+        } else if (mode === "active") {
+          countEl.textContent = `Showing top ${list.length} working repositories of ${catalog.length}`;
+        } else {
+          countEl.textContent = `Showing top ${list.length} of ${catalog.length} repositories · ${totalExts} extensions`;
+        }
+      }
+
+      if (list.length === 0) {
+        grid.innerHTML = `<div class="hr-empty"><strong>No repositories matched "${escapeHtmlHome(query)}".</strong><br/>Try another name, shortcode, or extension.</div>`;
+        return;
+      }
+
+      const showList = q ? list.slice(0, 12) : list;
+      grid.innerHTML = showList
+        .map((r) => {
+          const badges = (r.badges || [])
+            .map((b) => {
+              const bl = b.toLowerCase();
+              const cls =
+                bl === "official" || bl === "default" || bl === "popular"
+                  ? "hr-badge hr-badge-official"
+                  : bl === "archived"
+                  ? "hr-badge hr-badge-archived"
+                  : "hr-badge hr-badge-working";
+              return `<span class="${cls}">${escapeHtmlHome(b)}</span>`;
+            })
+            .join("");
+          const langBadge = `<span class="hr-badge hr-badge-lang">${escapeHtmlHome(r.language)}</span>`;
+          const codeBtn = r.shortcode
+            ? `<button type="button" class="hr-code" data-home-copy="${escapeHtmlHome(r.shortcode)}" title="Copy shortcode">#${escapeHtmlHome(r.shortcode)}</button>`
+            : "";
+
+          const exts = r.extensions || [];
+          const hasExtMatch = q && exts.some((e) => e.toLowerCase().includes(q));
+          const extTags = exts
+            .slice(0, 24)
+            .map(
+              (e) =>
+                `<span class="hr-ext-tag${q && e.toLowerCase().includes(q) ? " is-match" : ""}">${escapeHtmlHome(e)}</span>`
+            )
+            .join("");
+          const extraCount = exts.length > 24 ? `<span class="hr-ext-tag">+${exts.length - 24} more</span>` : "";
+
+          return `
+            <article class="hr-card${r.archived ? " is-archived" : ""}">
+              <div>
+                <div class="hr-top">
+                  <div class="hr-badges">${badges}${langBadge}</div>
+                  ${codeBtn}
+                </div>
+                <h3>${escapeHtmlHome(r.name)}</h3>
+                <p class="hr-desc">${escapeHtmlHome(r.description || "Community CloudStream extension repository.")}</p>
+                ${
+                  exts.length > 0
+                    ? `<details class="hr-exts"${hasExtMatch ? " open" : ""}>
+                        <summary>&#9656; ${exts.length} included extensions</summary>
+                        <div class="hr-ext-list">${extTags}${extraCount}</div>
+                      </details>`
+                    : ""
+                }
+              </div>
+              <div class="hr-actions">
+                <a href="${escapeHtmlHome(r.url)}" class="hr-btn-install" title="Open in CloudStream Desktop">Direct Install</a>
+                <button type="button" class="hr-btn-ghost" data-home-copy="${escapeHtmlHome(r.url)}">Copy Link</button>
+                <button type="button" class="hr-btn-ghost" data-home-copy="${escapeHtmlHome(r.rawUrl)}" title="Copy raw repo.json URL">Raw JSON</button>
+                <a href="${escapeHtmlHome(r.hostUrl || r.rawUrl)}" target="_blank" rel="noopener noreferrer" class="hr-btn-ghost" title="Open source repository">&nearr;</a>
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+    }
+
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        query = searchInput.value;
+        renderHomeRepos();
+      });
+    }
+
+    pills.forEach((pill) => {
+      pill.addEventListener("click", () => {
+        mode = pill.dataset.homeRepoFilter || "featured";
+        pills.forEach((b) => b.setAttribute("aria-pressed", String(b === pill)));
+        renderHomeRepos();
+      });
+    });
+
+    grid.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-home-copy]");
+      if (!btn) return;
+      const val = btn.dataset.homeCopy || "";
+      const prev = btn.textContent;
+      try {
+        await navigator.clipboard.writeText(val);
+      } catch (_) {
+        const ta = document.createElement("textarea");
+        ta.value = val;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      btn.textContent = "Copied!";
+      setTimeout(() => {
+        btn.textContent = prev;
+      }, 1500);
+    });
+
+    renderHomeRepos();
+  }
+
   function boot() {
     const os = detectOS();
     initTheme();
     initNav();
     initTabs();
     initCopyButtons();
+    initHomeRepos();
     applyOSDefaults(os, null);
     fetchGitHubLive(os);
   }

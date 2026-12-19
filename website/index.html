@@ -54,7 +54,7 @@
         "name": "CloudStream Desktop",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "Windows, Linux",
-        "softwareVersion": "0.2.7",
+        "softwareVersion": "0.2.8",
         "license": "https://www.gnu.org/licenses/gpl-3.0.html",
         "isAccessibleForFree": true,
         "offers": {
@@ -746,93 +746,54 @@
             <h2>Repositories &amp; Providers</h2>
           </div>
           <p>
-            CloudStream Desktop is a clean player and extension runtime with zero media bundled. Connect to community-maintained repository directories and documentation below.
+            Zero media is bundled. Preview and install community repositories straight from here with one-click <code>cloudstreamrepo://</code> deep links, copyable URLs, shortcodes, and searchable extension lists.
           </p>
         </header>
 
-        <div class="repo-grid">
-          <a
-            href="https://cloudstreamrepo.com/index.html"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="repo-card"
-          >
-            <div>
-              <div class="repo-domain">cloudstreamrepo.com</div>
-              <h3>Official CloudStream Repo Hub</h3>
-              <p>Curated repository index with one-click deep links and verified community repository feeds.</p>
-            </div>
-            <span class="repo-link-row">Open Repo Hub &rarr;</span>
-          </a>
+        <div class="home-repos-toolbar">
+          <div class="home-repos-search-wrap">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <path d="m21 21-4.3-4.3"></path>
+            </svg>
+            <input
+              type="search"
+              id="homeRepoSearch"
+              class="home-repos-search"
+              placeholder="Search all 42 repos, shortcodes, or extensions (e.g. HDHub4u, Phisher, Anime)..."
+              aria-label="Search repositories"
+            />
+          </div>
 
-          <a
-            href="https://cloudstreamrepos.com/"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="repo-card"
-          >
-            <div>
-              <div class="repo-domain">cloudstreamrepos.com</div>
-              <h3>Community Repositories Directory</h3>
-              <p>Broad community directory listing multilingual, anime, regional, and movie/series extension repos.</p>
-            </div>
-            <span class="repo-link-row">Browse Directory &rarr;</span>
-          </a>
+          <div class="home-repos-pills" role="group" aria-label="Filter homepage repositories">
+            <button type="button" class="home-repo-pill" data-home-repo-filter="featured" aria-pressed="true">Featured (6)</button>
+            <button type="button" class="home-repo-pill" data-home-repo-filter="active" aria-pressed="false">Working</button>
+            <button type="button" class="home-repo-pill" data-home-repo-filter="all" aria-pressed="false">All (42)</button>
+          </div>
 
-          <a
-            href="https://cloudstream.miraheze.org/wiki/List_of_extensions"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="repo-card"
-          >
-            <div>
-              <div class="repo-domain">cloudstream.miraheze.org</div>
-              <h3>CloudStream Extensions Wiki</h3>
-              <p>Detailed reference matrix of community repositories, supported languages, and extension status notes.</p>
-            </div>
-            <span class="repo-link-row">View Extensions Wiki &rarr;</span>
-          </a>
-
-          <a
-            href="https://cloudstream.miraheze.org/wiki/Main_Page"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="repo-card"
-          >
-            <div>
-              <div class="repo-domain">cloudstream.miraheze.org</div>
-              <h3>CloudStream Documentation</h3>
-              <p>Upstream CloudStream wiki covering repository structure, extension usage, and troubleshooting tips.</p>
-            </div>
-            <span class="repo-link-row">Read Documentation &rarr;</span>
+          <a href="./repos.html" class="btn btn-small home-repos-all-btn">
+            Full Directory &rarr;
           </a>
         </div>
 
-        <div class="starter-repo-box">
-          <div class="starter-repo-copy">
-            <h3>Full Searchable Repository Directory (42 Repos &middot; 646 Extensions)</h3>
-            <p>Search by repository name, language, shortcode, or extension name with one-click <code>cloudstreamrepo://</code> deep-link install and copy menus.</p>
-            <code class="starter-repo-url" id="starterRepoUrl">cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json</code>
+        <div class="home-repos-meta">
+          <span id="homeRepoCount" class="mono">Showing 6 featured of 42 repositories &middot; 646 extensions</span>
+          <a href="./repos.html" class="home-repos-meta-link">Filter by 12 languages &amp; archived repos &rarr;</a>
+        </div>
+
+        <div class="home-repos-grid" id="homeReposGrid"></div>
+
+        <div class="home-repos-footer">
+          <div class="home-repo-sources">
+            <span class="home-repo-sources-label">Directories &amp; Docs:</span>
+            <a href="https://cloudstreamrepo.com/index.html" target="_blank" rel="noopener noreferrer" class="source-chip">cloudstreamrepo.com &nearr;</a>
+            <a href="https://cloudstreamrepos.com/" target="_blank" rel="noopener noreferrer" class="source-chip">cloudstreamrepos.com &nearr;</a>
+            <a href="https://cloudstream.miraheze.org/wiki/List_of_extensions" target="_blank" rel="noopener noreferrer" class="source-chip">Miraheze Extensions Wiki &nearr;</a>
+            <a href="https://cloudstream.miraheze.org/wiki/Main_Page" target="_blank" rel="noopener noreferrer" class="source-chip">CloudStream Docs &nearr;</a>
           </div>
-          <div class="ctas">
-            <a href="./repos.html" class="btn btn-small btn-tint">
-              Browse All 42 Repos &rarr;
-            </a>
-            <a
-              href="cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json"
-              class="btn btn-small btn-outline"
-            >
-              Open Starter in App
-            </a>
-            <button
-              type="button"
-              class="btn btn-small btn-outline copy-btn"
-              id="copyStarterRepo"
-              data-copy="cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json"
-            >
-              Copy Starter URL
-            </button>
-          </div>
+          <a href="./repos.html" class="btn btn-small btn-primary">
+            Browse All 42 Repositories &rarr;
+          </a>
         </div>
       </div>
     </section>
@@ -968,6 +929,7 @@
     </div>
   </footer>
 
+  <script src="./repos-data.js" defer></script>
   <script src="./app.js" defer></script>
 </body>
 </html>

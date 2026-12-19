@@ -2,6 +2,13 @@
 
 All notable changes to **CloudStream Desktop** are documented in this file.
 
+## [0.2.8] - 2026-12-19
+
+### Searchable 42-Repo Directory, Redesigned Homepage Ecosystem & Single-Instance Deep Linking
+- **Single-Instance & Auto-Registered Deep Linking (`tauri-plugin-single-instance`):** Clicking `cloudstreamrepo://` or `cs3repo://` links now focuses the already-open CloudStream Desktop window (no duplicate instance!) and opens the repository preview modal with auto-fetch and one-click install. Both schemes auto-register cleanly on startup (HKCU on Windows, `xdg-mime` on Linux).
+- **Searchable 42-Repository Website Directory (`website/repos.html`):** Added a dedicated filterable directory indexing **42 repositories** and **646 extensions** across 12 languages with live search, status pills, language filter, sort selector, **Direct Install**, **Copy Link**, shortcode copy, raw JSON copy/view, and source links.
+- **Redesigned Homepage `04 / Community Ecosystem` Section:** Replaced static links with an interactive dark-on-amber showcase displaying featured repositories directly on the homepage with live search across all 42 repos, filter pills, expandable extension tags, **Direct Install**, **Copy Link**, **Raw JSON**, and source links.
+
 ## [0.2.7] - 2026-12-18
 
 ### Homescreen Hero Banner Fix & Bundled JRE `jdk.zipfs` Support (`#1`)
