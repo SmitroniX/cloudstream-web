@@ -256,7 +256,21 @@ impl AppState {
             }
         }
 
+        // Auto-register cloudstreamrepo:// and cs3repo:// OS handlers in the background (idempotent, HKCU/xdg-mime).
+        tokio::task::spawn_blocking(|| {
+            if let Err(err) = crate::commands::register_protocol_handler_blocking() {
+                warn!("Auto-registration of deep-link protocol handlers skipped: {err}");
+            }
+        });
+
         self.emit_pending_deep_link();
+    }
+
+    pub fn handle_deep_link(&self, url: String) {
+        if let Ok(mut guard) = self.pending_deep_link.lock() {
+            *guard = Some(url.clone());
+        }
+        let _ = self.app_handle.emit("deep-link-repo", url);
     }
 
     fn emit_pending_deep_link(&self) {

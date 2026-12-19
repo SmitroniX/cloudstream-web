@@ -16,9 +16,13 @@ use tauri::Manager;
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
-fn extract_deep_link_from_args() -> Option<String> {
-    std::env::args().skip(1).find_map(|arg| {
-        let trimmed = arg.trim();
+fn extract_deep_link_from_iter<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().skip(1).find_map(|arg| {
+        let trimmed = arg.as_ref().trim();
         let lower = trimmed.to_ascii_lowercase();
         if lower.starts_with("cloudstreamrepo://") || lower.starts_with("cs3repo://") {
             let normalized = cs_core::repo::normalize_repo_url(trimmed);
@@ -30,6 +34,10 @@ fn extract_deep_link_from_args() -> Option<String> {
     })
 }
 
+fn extract_deep_link_from_args() -> Option<String> {
+    extract_deep_link_from_iter(std::env::args())
+}
+
 fn main() {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,cs_core=info,cs_proxy=info,cs_bridge=info"));
@@ -37,6 +45,18 @@ fn main() {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            if let Some(url) = extract_deep_link_from_iter(&args) {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.handle_deep_link(url);
+                }
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())

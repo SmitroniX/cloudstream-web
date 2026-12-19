@@ -1001,7 +1001,7 @@ pub async fn download_and_install_update(
     updater::download_and_install(&app_handle, &client, &download_url, &asset_name).await
 }
 
-fn register_protocol_handler_blocking() -> anyhow::Result<String> {
+pub(crate) fn register_protocol_handler_blocking() -> anyhow::Result<String> {
     let exe = std::env::current_exe()?;
     let exe_str = exe.to_string_lossy();
 
@@ -1013,57 +1013,37 @@ fn register_protocol_handler_blocking() -> anyhow::Result<String> {
         let icon_val = format!("\"{exe_str}\",0");
         let cmd_val = format!("\"{exe_str}\" \"%1\"");
 
-        let commands: [&[&str]; 4] = [
-            &[
-                "add",
-                r"HKCU\Software\Classes\cloudstreamrepo",
-                "/ve",
-                "/d",
-                "URL:CloudStream Repository",
-                "/f",
-            ],
-            &[
-                "add",
-                r"HKCU\Software\Classes\cloudstreamrepo",
-                "/v",
-                "URL Protocol",
-                "/d",
-                "",
-                "/f",
-            ],
-            &[
-                "add",
-                r"HKCU\Software\Classes\cloudstreamrepo\DefaultIcon",
-                "/ve",
-                "/d",
-                &icon_val,
-                "/f",
-            ],
-            &[
-                "add",
-                r"HKCU\Software\Classes\cloudstreamrepo\shell\open\command",
-                "/ve",
-                "/d",
-                &cmd_val,
-                "/f",
-            ],
-        ];
+        for (scheme, label) in [
+            ("cloudstreamrepo", "URL:CloudStream Repository"),
+            ("cs3repo", "URL:CloudStream CS3 Repository"),
+        ] {
+            let base = format!(r"HKCU\Software\Classes\{scheme}");
+            let default_icon = format!(r"{base}\DefaultIcon");
+            let open_cmd = format!(r"{base}\shell\open\command");
 
-        for args in commands {
-            let status = Command::new("reg")
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status()?;
-            if !status.success() {
-                anyhow::bail!("reg.exe exited with status {status}");
+            let commands: [Vec<String>; 4] = [
+                vec!["add".into(), base.clone(), "/ve".into(), "/d".into(), label.into(), "/f".into()],
+                vec!["add".into(), base, "/v".into(), "URL Protocol".into(), "/d".into(), "".into(), "/f".into()],
+                vec!["add".into(), default_icon, "/ve".into(), "/d".into(), icon_val.clone(), "/f".into()],
+                vec!["add".into(), open_cmd, "/ve".into(), "/d".into(), cmd_val.clone(), "/f".into()],
+            ];
+
+            for args in &commands {
+                let status = Command::new("reg")
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()?;
+                if !status.success() {
+                    anyhow::bail!("reg.exe exited with status {status} for {scheme}://");
+                }
             }
         }
 
         Ok(format!(
-            "Registered cloudstreamrepo:// Windows protocol handler for {exe_str}"
+            "Registered cloudstreamrepo:// and cs3repo:// Windows protocol handlers for {exe_str}"
         ))
     }
 
@@ -1082,27 +1062,25 @@ fn register_protocol_handler_blocking() -> anyhow::Result<String> {
              Exec=\"{exe_str}\" %u\n\
              Type=Application\n\
              Terminal=false\n\
-             MimeType=x-scheme-handler/cloudstreamrepo;\n\
+             MimeType=x-scheme-handler/cloudstreamrepo;x-scheme-handler/cs3repo;\n\
              NoDisplay=true\n"
         );
         std::fs::write(&desktop_path, desktop_contents)?;
 
-        let status = Command::new("xdg-mime")
-            .args([
-                "default",
-                "cloudstream-desktop.desktop",
-                "x-scheme-handler/cloudstreamrepo",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if !status.success() {
-            anyhow::bail!("xdg-mime exited with status {status}");
+        for mime in ["x-scheme-handler/cloudstreamrepo", "x-scheme-handler/cs3repo"] {
+            let status = Command::new("xdg-mime")
+                .args(["default", "cloudstream-desktop.desktop", mime])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?;
+            if !status.success() {
+                anyhow::bail!("xdg-mime exited with status {status} for {mime}");
+            }
         }
 
         Ok(format!(
-            "Registered cloudstreamrepo:// Linux protocol handler at {}",
+            "Registered cloudstreamrepo:// and cs3repo:// Linux protocol handlers at {}",
             desktop_path.display()
         ))
     }

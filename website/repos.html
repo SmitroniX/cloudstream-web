@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Repositories &amp; Extensions Directory — CloudStream Desktop</title>
+  <meta name="description" content="Browse, search, and filter 42 CloudStream repositories and 646 extensions with one-click cloudstreamrepo:// deep-link install, copy links, and raw JSON URLs." />
+  <meta name="theme-color" content="#F5B82E" id="metaThemeColor" />
+
+  <link rel="icon" type="image/png" href="./assets/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&display=swap" rel="stylesheet" />
+
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("cs_site_theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = saved || (prefersDark ? "dark" : "light");
+      } catch (e) {}
+    })();
+  </script>
+
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./repos.css" />
+</head>
+<body>
+  <header class="nav solid" id="nav">
+    <div class="wrap nav-inner">
+      <a href="./index.html" class="brand" aria-label="CloudStream Desktop home">
+        <img src="./assets/logo.png" alt="CloudStream Desktop logo" width="30" height="30" />
+        <span>CloudStream Desktop</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="./index.html">Home</a>
+        <a href="./index.html#install">Installation Guide</a>
+        <a href="./index.html#download">Download App</a>
+        <a href="./repos.html" aria-current="page">Repositories</a>
+        <a href="./index.html#faq">FAQ</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a
+          href="https://github.com/hehewhy321-afk/cloudstream-desktop"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-small btn-outline nav-github"
+        >
+          <span>Official GitHub</span>
+        </a>
+
+        <button
+          type="button"
+          class="theme-toggle"
+          id="themeToggle"
+          aria-label="Toggle light and dark theme"
+          aria-pressed="false"
+        >
+          <svg id="themeIconSun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="themeIconMoon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+          <span class="theme-toggle-label" id="themeToggleLabel">Dark</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-toggle"
+          id="navToggle"
+          aria-label="Toggle navigation menu"
+          aria-expanded="false"
+          aria-controls="mobileNav"
+        >
+          <span></span>
+          <span></span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="mobile-nav" id="mobileNav" aria-label="Mobile navigation" hidden>
+    <a href="./index.html">Home</a>
+    <a href="./index.html#install">Installation Guide</a>
+    <a href="./index.html#download">Download App</a>
+    <a href="./repos.html">Repositories</a>
+    <a href="./index.html#faq">FAQ</a>
+    <a href="https://github.com/hehewhy321-afk/cloudstream-desktop" target="_blank" rel="noopener noreferrer">Official GitHub</a>
+  </nav>
+
+  <main>
+    <section class="repos-hero">
+      <div class="wrap">
+        <div class="repos-hero-inner">
+          <div class="repos-hero-copy">
+            <span class="eyebrow">Community Extension Directory</span>
+            <h1>Repositories &amp; Providers</h1>
+            <p>
+              Search every indexed repository and extension name. Click <strong>Direct Install</strong> to open automatically inside CloudStream Desktop via <code>cloudstreamrepo://</code> deep link, copy the URL/shortcode, or inspect raw JSON.
+            </p>
+          </div>
+          <div class="repos-stats-row">
+            <div class="repos-stat-pill">
+              <strong id="statTotalRepos">42</strong>
+              <span>Repositories</span>
+            </div>
+            <div class="repos-stat-pill">
+              <strong id="statActiveRepos">37</strong>
+              <span>Active</span>
+            </div>
+            <div class="repos-stat-pill">
+              <strong id="statTotalExts">646</strong>
+              <span>Extensions</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="repos-notice">
+          <span>
+            Indexed from <a href="https://cloudstreamrepos.com/#repositories" target="_blank" rel="noopener noreferrer">cloudstreamrepos.com</a> and CloudStream Desktop's default starter repo.
+            <code>cloudstream.miraheze.org</code> uses an anti-bot connection check, so open the <a href="https://cloudstream.miraheze.org/wiki/List_of_extensions" target="_blank" rel="noopener noreferrer">official Miraheze Wiki</a> directly in your browser for any additional community listings.
+          </span>
+          <a href="./index.html#download">Need the desktop app? Download &rarr;</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="t-light">
+      <div class="repos-controls-wrap">
+        <div class="wrap repos-controls">
+          <div class="repos-search-row">
+            <div class="repos-search-box">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.3-4.3"></path>
+              </svg>
+              <input
+                type="search"
+                id="repoSearchInput"
+                class="repos-search-input"
+                placeholder="Search repositories, shortcodes, languages, or extension names (e.g. HDHub4u, Phisher, Anime)..."
+                aria-label="Search repositories and extensions"
+              />
+              <button type="button" id="searchClearBtn" class="repos-search-clear" aria-label="Clear search" hidden>&times;</button>
+            </div>
+
+            <select id="langFilter" class="repos-select" aria-label="Filter by language">
+              <option value="all">All Languages</option>
+            </select>
+
+            <select id="sortFilter" class="repos-select" aria-label="Sort repositories">
+              <option value="recommended">Sort: Recommended</option>
+              <option value="extensions">Sort: Most Extensions</option>
+              <option value="name">Sort: Name (A–Z)</option>
+            </select>
+          </div>
+
+          <div class="repos-filter-row">
+            <div class="status-pills" role="group" aria-label="Filter by status">
+              <button type="button" class="status-pill" data-status="all" aria-pressed="true">All</button>
+              <button type="button" class="status-pill" data-status="recommended" aria-pressed="false">Official &amp; Popular</button>
+              <button type="button" class="status-pill" data-status="active" aria-pressed="false">Working</button>
+              <button type="button" class="status-pill" data-status="archived" aria-pressed="false">Archived</button>
+            </div>
+            <div class="repos-result-count" id="reposResultCount">Loading repositories...</div>
+          </div>
+        </div>
+      </div>
+
+      <section class="repos-directory-section">
+        <div class="wrap">
+          <div class="catalog-grid" id="catalogGrid"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <p>CloudStream Desktop &mdash; GPL-3.0 open-source desktop client. Zero media or copyrighted content is bundled or hosted.</p>
+      <div class="footer-links">
+        <a href="./index.html">Home</a>
+        <a href="./index.html#download">Download</a>
+        <a href="https://github.com/hehewhy321-afk/cloudstream-desktop" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="repos-toast" id="reposToast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./repos-data.js"></script>
+  <script src="./repos.js"></script>
+</body>
+</html>
