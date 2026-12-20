@@ -116,6 +116,7 @@ fn main() {
             commands::start_watch_together_host,
             commands::probe_stream_tracks,
             commands::create_subtitle_url,
+            commands::get_proxy_base_url,
             commands::create_image_proxy_url,
             commands::detect_external_players,
             commands::launch_external_player,

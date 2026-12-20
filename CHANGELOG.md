@@ -6,7 +6,13 @@ All notable changes to **CloudStream Desktop** are documented in this file.
 
 ### Shimmer Card Loading & Cleaner Startup Experience
 - **Shimmer Card Skeletons on Home & Startup (`src/pages/HomePage.tsx`, `src/index.css`):** Replaced the startup **"Starting CloudStream"** loading card and the **"Loading home feed from ..."** spinner screen with theme-aware shimmering skeleton cards matching the active layout (**Editorial Bento**, **Floating Dock**, **Top-Nav**, and **Classic Cinema**), category pills, and poster grid.
-- **No Auto-Open Startup Popup (`src/components/OnboardingGuideModal.tsx`):** Disabled automatic opening of the onboarding modal on app launch so users go straight to the home feed. The guide remains accessible anytime from **Guide & Help**.
+- **No Auto-Open Startup Popup (`src/components/OnboardingGuideModal.tsx`):** Disabled automatic opening of the onboarding modal on app launch while keeping the guide accessible anytime from **Guide & Help**.
+- **Instant Startup & Home Feed Speedups:**
+  - **SWR Home Feed Cache (`src/pages/HomePage.tsx`):** Cached recent Home feeds in `localStorage` (`cs_home_cache_v1`) so repeat launches paint the Hero and Cards instantly on frame 1 while refreshing silently in the background.
+  - **Progressive Streaming Sections (`RpcDispatcher.kt`, `state.rs`, `HomePage.tsx`):** Streamed each Home section to the UI as soon as it resolves (`homeSectionFound` / `"home-section-found"`), lowered per-section timeout from `20s` to `10s`, and capped `sequentialMainPageDelay` at `200ms`.
+  - **Priority-First Plugin Loading & Faster JVM Boot (`state.rs`, `Cs3Loader.kt`, `cs-bridge`):** Loaded the last active provider's plugin first and deferred secondary plugins to a background task, added a `.fingerprint` fast-path cache in `Cs3Loader.kt` to skip re-reading/re-hashing cached `.cs3` JARs on boot, and enabled C1 fast-startup JIT (`-XX:+TieredCompilation -XX:TieredStopAtLevel=1`).
+  - **Zero-IPC Image Proxy URLs (`tauri.ts`, `useProxiedImage.ts`, `commands.rs`):** Added `get_proxy_base_url` + synchronous client-side `URL_SAFE_NO_PAD` encoding so poster `<img>` tags start fetching immediately instead of firing dozens of IPC calls.
+  - **Reduced Startup Contention (`HomePage.tsx`, `AppContext.tsx`):** Deferred background recommendation fetches until after Home finishes loading and avoided restarting active Home fetches when secondary plugins finish registering.
 
 ## [0.2.8] - 2026-12-19
 

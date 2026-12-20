@@ -342,14 +342,23 @@ impl SidecarBridge {
     }
 
     pub async fn get_main_page(&self, api_name: &str, page: u32) -> Result<HomePageResponse> {
-        self.call(
-            "getMainPage",
-            json!({
-                "apiName": api_name,
-                "page": page,
-            }),
-        )
-        .await
+        self.get_main_page_with_request(api_name, page, None).await
+    }
+
+    pub async fn get_main_page_with_request(
+        &self,
+        api_name: &str,
+        page: u32,
+        request_id: Option<&str>,
+    ) -> Result<HomePageResponse> {
+        let mut params = json!({
+            "apiName": api_name,
+            "page": page,
+        });
+        if let Some(req_id) = request_id.map(str::trim).filter(|s| !s.is_empty()) {
+            params["requestId"] = Value::String(req_id.to_string());
+        }
+        self.call("getMainPage", params).await
     }
 
     pub async fn search(
@@ -574,7 +583,9 @@ impl SidecarBridge {
 
         let heap_mb = self.config.jvm_max_heap_mb.max(128);
         let mut cmd = Command::new(&java_bin);
-        cmd.arg(format!("-Xmx{heap_mb}m"))
+        cmd.arg("-XX:+TieredCompilation")
+            .arg("-XX:TieredStopAtLevel=1")
+            .arg(format!("-Xmx{heap_mb}m"))
             .arg("-jar")
             .arg(&jar_path)
             .arg("--data-dir")

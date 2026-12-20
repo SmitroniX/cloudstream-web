@@ -500,6 +500,14 @@ impl AppState {
                                     ) {
                                         warn!("Failed emitting stream-link-found event: {err}");
                                     }
+                                } else if notif.method == "homeSectionFound" {
+                                    if let Err(err) = notif_app.emit_to(
+                                        "main",
+                                        "home-section-found",
+                                        &notif.params,
+                                    ) {
+                                        warn!("Failed emitting home-section-found event: {err}");
+                                    }
                                 }
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -557,16 +565,55 @@ impl AppState {
     }
 
     /// Loads all enabled plugins recorded in SQLite into the active `SidecarBridge`.
-    async fn load_enabled_plugins(&self, bridge: &SidecarBridge) {
+    /// Loads the user's last active provider plugin first so Home starts fetching immediately,
+    /// then loads any remaining enabled plugins in the background.
+    async fn load_enabled_plugins(&self, bridge: &Arc<SidecarBridge>) {
         let plugins: Vec<InstalledPlugin> = match self.db.list_installed_plugins() {
-            Ok(list) => list,
+            Ok(list) => list.into_iter().filter(|p| p.enabled).collect(),
             Err(err) => {
                 error!("Failed to list installed plugins from SQLite: {err}");
                 return;
             }
         };
 
-        for plugin in plugins.into_iter().filter(|p| p.enabled) {
+        if plugins.is_empty() {
+            return;
+        }
+
+        let preferred_lc = self
+            .db
+            .get_settings()
+            .ok()
+            .and_then(|s| s.last_active_provider)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        let mut priority = Vec::new();
+        let mut deferred = Vec::new();
+
+        for plugin in plugins {
+            let is_preferred = preferred_lc.as_deref().is_some_and(|pref| {
+                let internal_lc = plugin.internal_name.to_ascii_lowercase();
+                let name_lc = plugin.name.to_ascii_lowercase();
+                internal_lc == pref
+                    || name_lc == pref
+                    || internal_lc.contains(pref)
+                    || pref.contains(&internal_lc)
+                    || name_lc.contains(pref)
+                    || pref.contains(&name_lc)
+            });
+            if is_preferred {
+                priority.push(plugin);
+            } else {
+                deferred.push(plugin);
+            }
+        }
+
+        if priority.is_empty() && !deferred.is_empty() {
+            priority.push(deferred.remove(0));
+        }
+
+        for plugin in priority {
             let path = Path::new(&plugin.file_path);
             if !path.exists() {
                 warn!(
@@ -576,12 +623,45 @@ impl AppState {
                 continue;
             }
             match bridge.load_plugin(&plugin.internal_name, path).await {
-                Ok(_) => info!("Loaded enabled plugin '{}'", plugin.internal_name),
+                Ok(_) => info!("Loaded priority plugin '{}'", plugin.internal_name),
                 Err(err) => warn!(
-                    "Failed to load enabled plugin '{}' on startup: {err}",
+                    "Failed to load priority plugin '{}' on startup: {err}",
                     plugin.internal_name
                 ),
             }
+        }
+
+        if !deferred.is_empty() {
+            let bg_bridge = Arc::clone(bridge);
+            let bg_app = self.app_handle.clone();
+            tokio::spawn(async move {
+                let mut loaded_any = false;
+                for plugin in deferred {
+                    let path = Path::new(&plugin.file_path);
+                    if !path.exists() {
+                        warn!(
+                            "Skipping enabled plugin '{}' because file does not exist: {}",
+                            plugin.internal_name, plugin.file_path
+                        );
+                        continue;
+                    }
+                    match bg_bridge.load_plugin(&plugin.internal_name, path).await {
+                        Ok(_) => {
+                            loaded_any = true;
+                            info!("Loaded background plugin '{}'", plugin.internal_name);
+                        }
+                        Err(err) => warn!(
+                            "Failed to load background plugin '{}' on startup: {err}",
+                            plugin.internal_name
+                        ),
+                    }
+                }
+                if loaded_any {
+                    if let Ok(providers) = bg_bridge.list_providers().await {
+                        let _ = bg_app.emit("plugins-loaded", &providers);
+                    }
+                }
+            });
         }
     }
 

@@ -88,7 +88,12 @@ class RpcDispatcher(
             "getMainPage" -> {
                 val apiName = params.requiredText("apiName")
                 val page = params.get("page")?.asInt(1) ?: 1
-                handleGetMainPage(apiName, page)
+                val requestId = params.get("requestId")
+                    ?.takeIf { !it.isNull && it.isTextual }
+                    ?.asText()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                handleGetMainPage(apiName, page, requestId)
             }
 
             "search" -> {
@@ -137,7 +142,11 @@ class RpcDispatcher(
         }
     }
 
-    private suspend fun handleGetMainPage(apiName: String, page: Int): HomePageResponseDto {
+    private suspend fun handleGetMainPage(
+        apiName: String,
+        page: Int,
+        requestId: String? = null
+    ): HomePageResponseDto {
         val api = APIHolder.getApiFromName(apiName)
         val mainPages = api.mainPage
         val errors = Collections.synchronizedList(mutableListOf<String>())
@@ -148,9 +157,22 @@ class RpcDispatcher(
             horizontal: Boolean
         ): com.lagradost.cloudstream3.HomePageResponse? {
             return try {
-                withTimeout(20_000L) {
+                val resp = withTimeout(10_000L) {
                     api.getMainPage(page, MainPageRequest(name, data, horizontal))
                 }
+                if (resp != null && requestId != null && resp.items.isNotEmpty()) {
+                    val sectionDtos = resp.items.map { list ->
+                        HomePageSectionDto(
+                            name = list.name,
+                            items = list.list.map { it.toSearchItem(api.name) },
+                            isHorizontal = list.isHorizontalImages
+                        )
+                    }.filter { it.items.isNotEmpty() }
+                    if (sectionDtos.isNotEmpty()) {
+                        emitHomeSectionFound(requestId, api.name, sectionDtos)
+                    }
+                }
+                resp
             } catch (t: Throwable) {
                 if (t is CancellationException) {
                     currentCoroutineContext().ensureActive()
@@ -167,9 +189,10 @@ class RpcDispatcher(
             listOf(fetchSection("", "", false))
         } else if (api.sequentialMainPage) {
             val out = mutableListOf<com.lagradost.cloudstream3.HomePageResponse?>()
+            val cappedDelay = minOf(api.sequentialMainPageDelay, 200L)
             for ((idx, mp) in mainPages.withIndex()) {
-                if (idx > 0 && api.sequentialMainPageDelay > 0L) {
-                    delay(api.sequentialMainPageDelay)
+                if (idx > 0 && cappedDelay > 0L) {
+                    delay(cappedDelay)
                 }
                 out.add(fetchSection(mp.name, mp.data, mp.horizontalImages))
             }
@@ -273,6 +296,27 @@ class RpcDispatcher(
             subtitles.distinctBy { Pair(it.url, it.lang) }.map { it.toSubtitleTrackDto() }
         }
         return LoadLinksResultDto(links = linkDtos, subtitles = subDtos)
+    }
+
+    private fun emitHomeSectionFound(
+        requestId: String,
+        apiName: String,
+        sections: List<HomePageSectionDto>
+    ) {
+        val notification = linkedMapOf<String, Any?>(
+            "jsonrpc" to "2.0",
+            "method" to "homeSectionFound",
+            "params" to linkedMapOf<String, Any?>(
+                "requestId" to requestId,
+                "apiName" to apiName,
+                "sections" to sections
+            )
+        )
+        try {
+            emitNotification(mapper.writeValueAsString(notification))
+        } catch (t: Throwable) {
+            System.err.println("[RpcDispatcher] Failed to emit homeSectionFound: ${t.message}")
+        }
     }
 
     private fun emitLoadLinksProgress(

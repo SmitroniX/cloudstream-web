@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import {
   AlertTriangle,
   ArrowRight,
@@ -41,6 +42,102 @@ function sortHomeSections(list: HomePageSection[]): HomePageSection[] {
       return diff !== 0 ? diff : a.idx - b.idx;
     })
     .map((entry) => entry.section);
+}
+
+const HOME_CACHE_KEY = 'cs_home_cache_v1';
+const HOME_CACHE_MAX_PROVIDERS = 8;
+const HOME_CACHE_MAX_ITEMS_PER_SECTION = 24;
+
+interface CachedHomeFeed {
+  sections: HomePageSection[];
+  hasNext: boolean;
+  updatedAt: number;
+}
+
+interface HomeSectionFoundPayload {
+  requestId?: string;
+  apiName?: string;
+  sections?: HomePageSection[];
+}
+
+function readHomeCacheMap(): Record<string, CachedHomeFeed> {
+  try {
+    const raw = localStorage.getItem(HOME_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, CachedHomeFeed>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readCachedHomeFeed(providerName: string): CachedHomeFeed | null {
+  if (!providerName) return null;
+  const map = readHomeCacheMap();
+  const entry = map[providerName];
+  if (!entry || !Array.isArray(entry.sections) || entry.sections.length === 0) {
+    return null;
+  }
+  return entry;
+}
+
+function writeCachedHomeFeed(
+  providerName: string,
+  sections: HomePageSection[],
+  hasNext: boolean,
+): void {
+  if (!providerName || sections.length === 0) return;
+  try {
+    const map = readHomeCacheMap();
+    const trimmedSections = sections.map((sec) => ({
+      ...sec,
+      items: sec.items.slice(0, HOME_CACHE_MAX_ITEMS_PER_SECTION),
+    }));
+    map[providerName] = {
+      sections: trimmedSections,
+      hasNext,
+      updatedAt: Date.now(),
+    };
+    const entries = Object.entries(map).sort(
+      (a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0),
+    );
+    const pruned: Record<string, CachedHomeFeed> = {};
+    for (const [k, v] of entries.slice(0, HOME_CACHE_MAX_PROVIDERS)) {
+      pruned[k] = v;
+    }
+    localStorage.setItem(HOME_CACHE_KEY, JSON.stringify(pruned));
+  } catch {
+    // Ignore storage quota or serialization errors
+  }
+}
+
+function mergeIncomingSections(
+  prev: HomePageSection[],
+  incomingList: HomePageSection[],
+  appendItems: boolean,
+): HomePageSection[] {
+  const merged = [...prev];
+  for (const incoming of incomingList) {
+    if (!incoming || !Array.isArray(incoming.items) || incoming.items.length === 0) {
+      continue;
+    }
+    const existingIdx = merged.findIndex((s) => s.name === incoming.name);
+    if (existingIdx >= 0) {
+      if (appendItems) {
+        const existingUrls = new Set(merged[existingIdx].items.map((it) => it.url));
+        const deduped = incoming.items.filter((it) => !existingUrls.has(it.url));
+        merged[existingIdx] = {
+          ...merged[existingIdx],
+          items: [...merged[existingIdx].items, ...deduped],
+        };
+      } else {
+        merged[existingIdx] = incoming;
+      }
+    } else {
+      merged.push(incoming);
+    }
+  }
+  return sortHomeSections(merged);
 }
 
 interface HeroMetaPillsProps {
@@ -223,9 +320,20 @@ export function HomePage() {
     notify,
   } = useApp();
 
-  const [sections, setSections] = useState<HomePageSection[]>([]);
+  const initialCachedFeed = useMemo(
+    () => readCachedHomeFeed(activeProvider),
+    // Read once on mount for 0ms instant paint; provider switches read inside effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const [sections, setSections] = useState<HomePageSection[]>(
+    () => initialCachedFeed?.sections ?? [],
+  );
   const [page, setPage] = useState(1);
-  const [hasNext, setHasNext] = useState(false);
+  const [hasNext, setHasNext] = useState<boolean>(
+    () => initialCachedFeed?.hasNext ?? false,
+  );
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -239,45 +347,117 @@ export function HomePage() {
   const [retryingStartup, setRetryingStartup] = useState(false);
   const [providerRecs, setProviderRecs] = useState<SearchItem[]>([]);
   const recCacheRef = useRef<Map<string, SearchItem[]>>(new Map());
+  const sectionsRef = useRef<HomePageSection[]>(sections);
+  sectionsRef.current = sections;
+  const activeRequestIdRef = useRef<string | null>(null);
+  const receivedStreamedFreshRef = useRef<boolean>(false);
+  const requestSeqRef = useRef<number>(0);
 
-  const loadHomePage = useCallback(
-    async (providerName: string, pageNum: number, append: boolean) => {
-      if (!providerName) {
-        setSections([]);
-        setHasNext(false);
+  // Listen to progressive home section notifications emitted by cs3-runtime as each section finishes
+  useEffect(() => {
+    if (!api.isTauriEnv()) return;
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
+
+    listen<HomeSectionFoundPayload>('home-section-found', (event) => {
+      if (disposed) return;
+      const payload = event.payload;
+      if (
+        !payload ||
+        !payload.requestId ||
+        payload.requestId !== activeRequestIdRef.current ||
+        !Array.isArray(payload.sections) ||
+        payload.sections.length === 0
+      ) {
         return;
       }
-      if (append) setLoadingMore(true);
-      else setLoading(true);
+      const incoming = payload.sections;
+      const isFirstFresh = !receivedStreamedFreshRef.current;
+      receivedStreamedFreshRef.current = true;
+      setSections((prev) =>
+        isFirstFresh
+          ? sortHomeSections(incoming)
+          : mergeIncomingSections(prev, incoming, false),
+      );
+      setLoading(false);
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unlistenFn = unlisten;
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      if (unlistenFn) unlistenFn();
+    };
+  }, []);
+
+  const loadHomePage = useCallback(
+    async (providerName: string, pageNum: number, append: boolean, silent = false) => {
+      if (!providerName) {
+        activeRequestIdRef.current = null;
+        if (!silent) {
+          setSections([]);
+          setHasNext(false);
+        }
+        return;
+      }
+
+      const cached = !append && pageNum === 1 ? readCachedHomeFeed(providerName) : null;
+      const hasDisplayData =
+        append || Boolean(cached) || (silent && sectionsRef.current.length > 0);
+
+      if (cached && !append && sectionsRef.current.length === 0) {
+        setSections(cached.sections);
+        setHasNext(cached.hasNext);
+      }
+
+      const reqId =
+        !append && pageNum === 1
+          ? `home-${++requestSeqRef.current}-${Date.now()}`
+          : null;
+      if (!append) {
+        activeRequestIdRef.current = reqId;
+        receivedStreamedFreshRef.current = false;
+      }
+
+      if (append) {
+        setLoadingMore(true);
+      } else if (!hasDisplayData) {
+        setLoading(true);
+      }
       setError(null);
 
       try {
-        const res = await api.getHomePage(providerName, pageNum);
-        setSections((prev) => {
-          if (!append) return sortHomeSections(res.sections);
-          const merged = [...prev];
-          for (const incoming of res.sections) {
-            const existingIdx = merged.findIndex(
-              (s) => s.name === incoming.name,
-            );
-            if (existingIdx >= 0) {
-              merged[existingIdx] = {
-                ...merged[existingIdx],
-                items: [...merged[existingIdx].items, ...incoming.items],
-              };
-            } else {
-              merged.push(incoming);
-            }
-          }
-          return sortHomeSections(merged);
-        });
+        const res = await api.getHomePage(providerName, pageNum, reqId ?? undefined);
+        if (!append && reqId && activeRequestIdRef.current !== reqId) {
+          return;
+        }
+        const nextSections = append
+          ? mergeIncomingSections(sectionsRef.current, res.sections, true)
+          : sortHomeSections(res.sections);
+
+        setSections(nextSections);
         setPage(pageNum);
         setHasNext(res.hasNext);
+        if (!append && pageNum === 1 && nextSections.length > 0) {
+          writeCachedHomeFeed(providerName, nextSections, res.hasNext);
+        }
       } catch (err) {
-        setError(extractErrorMessage(err));
+        if (!append && reqId && activeRequestIdRef.current !== reqId) {
+          return;
+        }
+        // Only show full error banner when we have neither cached nor streamed sections to display
+        if (!hasDisplayData && !receivedStreamedFreshRef.current) {
+          setError(extractErrorMessage(err));
+        }
       } finally {
-        if (!append) setFetchedProvider(providerName);
-        setLoading(false);
+        if (!append && (!reqId || activeRequestIdRef.current === reqId)) {
+          activeRequestIdRef.current = null;
+          setFetchedProvider(providerName);
+          setLoading(false);
+        }
         setLoadingMore(false);
       }
     },
@@ -289,13 +469,23 @@ export function HomePage() {
     setSelectedCategory('All');
     setHeroIndex(0);
     setHeroPressed(false);
-    loadHomePage(activeProvider, 1, false);
+    if (!activeProvider) return;
+    // Show this provider's cached feed instantly (0ms) while refreshing silently in the background.
+    const cached = readCachedHomeFeed(activeProvider);
+    if (cached) {
+      setSections(cached.sections);
+      setHasNext(cached.hasNext);
+      void loadHomePage(activeProvider, 1, false, true);
+    } else {
+      setSections([]);
+      void loadHomePage(activeProvider, 1, false, false);
+    }
   }, [activeProvider, homeRefreshNonce, loadHomePage]);
 
-  // Fetch provider recommendations from recent watched or favorited titles
+  // Fetch provider recommendations only after initial Home feed settles (never compete with boot fetch)
   useEffect(() => {
-    if (!activeProvider) {
-      setProviderRecs([]);
+    if (!activeProvider || loading || sections.length === 0) {
+      if (!activeProvider) setProviderRecs([]);
       return;
     }
     const seeds: Array<{ apiName: string; url: string }> = [];
@@ -322,9 +512,10 @@ export function HomePage() {
     }
 
     let cancelled = false;
-    (async () => {
+    const timerId = window.setTimeout(async () => {
       const collected: SearchItem[] = [];
       for (const seed of seeds) {
+        if (cancelled) return;
         const key = `${seed.apiName}::${seed.url}`;
         const cached = recCacheRef.current.get(key);
         if (cached) {
@@ -342,12 +533,13 @@ export function HomePage() {
       if (!cancelled) {
         setProviderRecs(collected);
       }
-    })();
+    }, 1200);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timerId);
     };
-  }, [activeProvider, watchHistory, library]);
+  }, [activeProvider, loading, sections.length, watchHistory, library]);
 
   const recommendedItems = useMemo(
     () =>
@@ -599,7 +791,7 @@ export function HomePage() {
     </div>
   );
 
-  if (providers.length === 0) {
+  if (providers.length === 0 && sections.length === 0) {
     const isBooting =
       runtimeBootState.phase === 'extracting' ||
       runtimeBootState.phase === 'starting' ||

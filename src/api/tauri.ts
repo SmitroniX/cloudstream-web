@@ -199,8 +199,13 @@ export async function refreshProviders(): Promise<ProviderInfo[]> {
 export async function getHomePage(
   apiName: string,
   page = 1,
+  requestId?: string,
 ): Promise<HomePageResponse> {
-  return call<HomePageResponse>('get_home_page', { apiName, page });
+  return call<HomePageResponse>('get_home_page', {
+    apiName,
+    page,
+    requestId: requestId ?? null,
+  });
 }
 
 export async function searchProvider(
@@ -382,6 +387,75 @@ export async function getActorBio(name: string): Promise<ActorBioResult> {
 }
 
 const imageProxyCache = new Map<string, string>();
+let cachedProxyBaseUrl: string | null = null;
+let proxyBaseUrlPromise: Promise<string | null> | null = null;
+
+function encodeUrlB64(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function buildLocalImageProxyUrl(
+  baseUrl: string,
+  url: string,
+  referer?: string | null,
+): string {
+  const encodedU = encodeUrlB64(url);
+  const trimmedRef = referer?.trim();
+  if (trimmedRef) {
+    return `${baseUrl}/image?u=${encodedU}&r=${encodeUrlB64(trimmedRef)}`;
+  }
+  return `${baseUrl}/image?u=${encodedU}`;
+}
+
+export function primeProxyBaseUrl(): Promise<string | null> {
+  if (!isTauriEnv()) return Promise.resolve(null);
+  if (cachedProxyBaseUrl) return Promise.resolve(cachedProxyBaseUrl);
+  if (!proxyBaseUrlPromise) {
+    proxyBaseUrlPromise = call<string>('get_proxy_base_url')
+      .then((base) => {
+        const cleaned = typeof base === 'string' ? base.trim().replace(/\/+$/, '') : '';
+        if (cleaned) {
+          cachedProxyBaseUrl = cleaned;
+          return cleaned;
+        }
+        return null;
+      })
+      .catch(() => {
+        proxyBaseUrlPromise = null;
+        return null;
+      });
+  }
+  return proxyBaseUrlPromise;
+}
+
+if (typeof window !== 'undefined' && isTauriEnv()) {
+  void primeProxyBaseUrl();
+}
+
+export function proxyImageSync(
+  url?: string | null,
+  referer?: string | null,
+): string | null {
+  if (!url) return null;
+  if (!isTauriEnv()) return url;
+  if (url.startsWith('data:') || url.startsWith('http://127.0.0.1:')) {
+    return url;
+  }
+  const cacheKey = `${url}::${referer ?? ''}`;
+  const cached = imageProxyCache.get(cacheKey);
+  if (cached) return cached;
+  if (cachedProxyBaseUrl) {
+    const proxied = buildLocalImageProxyUrl(cachedProxyBaseUrl, url, referer);
+    imageProxyCache.set(cacheKey, proxied);
+    return proxied;
+  }
+  return null;
+}
 
 export async function createImageProxyUrl(
   url: string,
@@ -398,15 +472,16 @@ export async function proxyImage(
   url?: string | null,
   referer?: string | null,
 ): Promise<string | null> {
-  if (!url) return null;
-  if (!isTauriEnv()) return url;
-  if (url.startsWith('data:') || url.startsWith('http://127.0.0.1:')) {
-    return url;
-  }
+  const sync = proxyImageSync(url, referer);
+  if (sync || !url) return sync;
   const cacheKey = `${url}::${referer ?? ''}`;
-  const cached = imageProxyCache.get(cacheKey);
-  if (cached) return cached;
   try {
+    const base = await primeProxyBaseUrl();
+    if (base) {
+      const proxied = buildLocalImageProxyUrl(base, url, referer);
+      imageProxyCache.set(cacheKey, proxied);
+      return proxied;
+    }
     const proxied = await createImageProxyUrl(url, referer);
     imageProxyCache.set(cacheKey, proxied);
     return proxied;

@@ -87,56 +87,91 @@ class Cs3Loader(
         Files.createDirectories(pluginFilesDir)
         Files.createDirectories(pluginCacheDir)
 
-        var manifest: Cs3Manifest? = null
-        val dexEntries = mutableListOf<Pair<String, ByteArray>>()
-        var hasClassFiles = false
+        val fileFingerprint = "${Files.size(absPath)}-${Files.getLastModifiedTime(absPath).toMillis()}"
+        val fpFile = pluginCacheDir.resolve(".fingerprint")
 
-        ZipFile(absPath.toFile()).use { zip ->
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                if (entry.isDirectory) continue
-                val name = entry.name
-                when {
-                    name == "manifest.json" -> {
-                        val json = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).readText()
-                        manifest = mapper.readValue(json, Cs3Manifest::class.java)
+        var manifest: Cs3Manifest? = null
+        var cachedPluginClassName: String? = null
+        var cachedPluginName: String? = null
+        var cachedJarFastPath: Path? = null
+
+        if (Files.isRegularFile(fpFile)) {
+            try {
+                val lines = Files.readAllLines(fpFile, Charsets.UTF_8)
+                if (lines.size >= 4 && lines[0] == fileFingerprint && lines[1].isNotBlank() && lines[2].isNotBlank()) {
+                    val candidateJar = cacheDir.resolve("${lines[1]}-v2.jar")
+                    if (Files.isRegularFile(candidateJar) && Files.size(candidateJar) > 0L) {
+                        cachedJarFastPath = candidateJar
+                        cachedPluginClassName = lines[2]
+                        cachedPluginName = lines[3].takeIf { it.isNotBlank() }
                     }
-                    name.matches(Regex("^classes\\d*\\.dex$")) -> {
-                        val bytes = zip.getInputStream(entry).readBytes()
-                        dexEntries.add(name to bytes)
-                    }
-                    name.endsWith(".class") -> {
-                        hasClassFiles = true
-                    }
-                    name.startsWith("assets/") -> {
-                        val rel = name.removePrefix("assets/")
-                        if (rel.isNotEmpty() && !rel.contains("..")) {
-                            val outFile = assetsDir.resolve(rel)
-                            Files.createDirectories(outFile.parent)
-                            zip.getInputStream(entry).use { input ->
-                                Files.copy(input, outFile, StandardCopyOption.REPLACE_EXISTING)
+                }
+            } catch (_: Throwable) {
+                cachedJarFastPath = null
+            }
+        }
+
+        val jarForClassLoader: Path
+        val computedShaForFp: String?
+
+        if (cachedJarFastPath != null) {
+            jarForClassLoader = cachedJarFastPath
+            computedShaForFp = null
+        } else {
+            val dexEntries = mutableListOf<Pair<String, ByteArray>>()
+            var hasClassFiles = false
+
+            ZipFile(absPath.toFile()).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory) continue
+                    val name = entry.name
+                    when {
+                        name == "manifest.json" -> {
+                            val json = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).readText()
+                            manifest = mapper.readValue(json, Cs3Manifest::class.java)
+                        }
+                        name.matches(Regex("^classes\\d*\\.dex$")) -> {
+                            val bytes = zip.getInputStream(entry).readBytes()
+                            dexEntries.add(name to bytes)
+                        }
+                        name.endsWith(".class") -> {
+                            hasClassFiles = true
+                        }
+                        name.startsWith("assets/") -> {
+                            val rel = name.removePrefix("assets/")
+                            if (rel.isNotEmpty() && !rel.contains("..")) {
+                                val outFile = assetsDir.resolve(rel)
+                                Files.createDirectories(outFile.parent)
+                                zip.getInputStream(entry).use { input ->
+                                    Files.copy(input, outFile, StandardCopyOption.REPLACE_EXISTING)
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        val jarForClassLoader: Path = when {
-            dexEntries.isNotEmpty() -> {
-                dexEntries.sortWith(compareBy({ dexOrder(it.first) }, { it.first }))
-                val sha = computeSha256(absPath)
-                val cachedJar = cacheDir.resolve("$sha-v2.jar")
-                if (!Files.isRegularFile(cachedJar) || Files.size(cachedJar) == 0L) {
-                    translateDexToJar(dexEntries.map { it.second }, cachedJar)
+            when {
+                dexEntries.isNotEmpty() -> {
+                    dexEntries.sortWith(compareBy({ dexOrder(it.first) }, { it.first }))
+                    val sha = computeSha256(absPath)
+                    val cachedJar = cacheDir.resolve("$sha-v2.jar")
+                    if (!Files.isRegularFile(cachedJar) || Files.size(cachedJar) == 0L) {
+                        translateDexToJar(dexEntries.map { it.second }, cachedJar)
+                    }
+                    jarForClassLoader = cachedJar
+                    computedShaForFp = sha
                 }
-                cachedJar
+                hasClassFiles -> {
+                    jarForClassLoader = absPath
+                    computedShaForFp = null
+                }
+                else -> throw IllegalArgumentException(
+                    "Plugin '$id' ($absPath) contains neither classes.dex nor .class entries"
+                )
             }
-            hasClassFiles -> absPath
-            else -> throw IllegalArgumentException(
-                "Plugin '$id' ($absPath) contains neither classes.dex nor .class entries"
-            )
         }
 
         val classLoader = URLClassLoader(
@@ -146,7 +181,8 @@ class Cs3Loader(
 
         var initialized = false
         try {
-            val pluginClassName = manifest?.pluginClassName?.takeIf { it.isNotBlank() }
+            val pluginClassName = cachedPluginClassName
+                ?: manifest?.pluginClassName?.takeIf { it.isNotBlank() }
                 ?: discoverPluginClassName(jarForClassLoader, classLoader)
                 ?: throw IllegalStateException("No pluginClassName in manifest.json and no @CloudstreamPlugin / Plugin class found in $absPath")
 
@@ -178,9 +214,25 @@ class Cs3Loader(
             val defaultMainUrls = providers.associate { it.name to it.mainUrl }
             applyStoredPluginSettings(id, providers)
 
-            val pluginName = manifest?.name?.takeIf { it.isNotBlank() }
+            val pluginName = cachedPluginName
+                ?: manifest?.name?.takeIf { it.isNotBlank() }
                 ?: providers.firstOrNull()?.name
                 ?: id
+
+            if (computedShaForFp != null) {
+                try {
+                    val tmpFp = pluginCacheDir.resolve(".fingerprint.tmp")
+                    val content = listOf(fileFingerprint, computedShaForFp, pluginClassName, pluginName)
+                        .joinToString("\n")
+                    Files.writeString(tmpFp, content, Charsets.UTF_8)
+                    try {
+                        Files.move(tmpFp, fpFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                    } catch (_: Throwable) {
+                        Files.move(tmpFp, fpFile, StandardCopyOption.REPLACE_EXISTING)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
 
             loadedPlugins[id] = LoadedPlugin(
                 id = id,

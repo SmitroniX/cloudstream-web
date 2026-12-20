@@ -282,6 +282,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const userPickedProviderRef = useRef(false);
   const providersRef = useRef<ProviderInfo[]>([]);
   providersRef.current = providers;
+  const activeProviderRef = useRef<string>(activeProvider);
+  activeProviderRef.current = activeProvider;
   const settingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
   settingsRef.current = settings;
 
@@ -539,6 +541,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // Initial data load + deep link check
   useEffect(() => {
+    void api.primeProxyBaseUrl();
     refreshRuntimeAndProviders();
     refreshLibrary();
     refreshWatchHistory();
@@ -651,6 +654,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     listen<ProviderInfo[]>('plugins-loaded', (event) => {
       if (disposed) return;
       const provs = Array.isArray(event.payload) ? event.payload : [];
+      const prevActive = activeProviderRef.current;
+      const hadActiveInPrev =
+        Boolean(prevActive) && providersRef.current.some((p) => p.name === prevActive);
       applyProviderList(provs);
       bootVersionRef.current += 1;
       setRuntimeBootState({ phase: 'ready', message: 'Ready', percent: 100 });
@@ -660,7 +666,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (!disposed) setRuntimeStatus(status);
         })
         .catch(() => {});
-      setHomeRefreshNonce((n) => n + 1);
+      // Do not restart an active home feed fetch when background secondary plugins finish loading.
+      if (!hadActiveInPrev) {
+        setHomeRefreshNonce((n) => n + 1);
+      }
     })
       .then((unlisten) => {
         if (disposed) unlisten();

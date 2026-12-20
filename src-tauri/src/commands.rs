@@ -357,9 +357,13 @@ pub async fn get_home_page(
     state: State<'_, AppState>,
     api_name: String,
     page: u32,
+    request_id: Option<String>,
 ) -> Result<HomePageResponse, String> {
     let bridge = state.require_bridge().await?;
-    bridge.get_main_page(&api_name, page).await.map_err(err_str)
+    bridge
+        .get_main_page_with_request(&api_name, page, request_id.as_deref())
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -501,6 +505,11 @@ pub async fn create_subtitle_url(
     Ok(state
         .proxy
         .register_subtitle(url, headers.unwrap_or_default()))
+}
+
+#[tauri::command]
+pub fn get_proxy_base_url(state: State<'_, AppState>) -> String {
+    state.proxy.base_url()
 }
 
 #[tauri::command]
