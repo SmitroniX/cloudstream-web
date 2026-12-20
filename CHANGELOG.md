@@ -2,6 +2,12 @@
 
 All notable changes to **CloudStream Desktop** are documented in this file.
 
+## [Unreleased]
+
+### Shimmer Card Loading & Cleaner Startup Experience
+- **Shimmer Card Skeletons on Home & Startup (`src/pages/HomePage.tsx`, `src/index.css`):** Replaced the startup **"Starting CloudStream"** loading card and the **"Loading home feed from ..."** spinner screen with theme-aware shimmering skeleton cards matching the active layout (**Editorial Bento**, **Floating Dock**, **Top-Nav**, and **Classic Cinema**), category pills, and poster grid.
+- **No Auto-Open Startup Popup (`src/components/OnboardingGuideModal.tsx`):** Disabled automatic opening of the onboarding modal on app launch so users go straight to the home feed. The guide remains accessible anytime from **Guide & Help**.
+
 ## [0.2.8] - 2026-12-19
 
 ### Searchable 42-Repo Directory, Redesigned Homepage Ecosystem & Single-Instance Deep Linking

@@ -515,47 +515,90 @@ export function HomePage() {
       runtimeBootState.phase === 'loading_plugins';
 
     if (isBooting) {
-      const pct = Math.max(4, Math.min(100, Math.round(runtimeBootState.percent)));
       return (
-        <div className="flex h-full items-center justify-center p-6">
-          <div className="w-full max-w-lg rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] p-8 text-center shadow-2xl">
-            <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
-              <svg viewBox="0 0 28 24" className="h-8 w-8 animate-pulse" fill="currentColor">
-                <rect x="2" y="2" width="11" height="20" rx="3.2" />
-                <circle cx="5.2" cy="6.2" r="1.1" fill="#14171C" />
-                <circle cx="5.2" cy="12" r="1.1" fill="#14171C" />
-                <circle cx="5.2" cy="17.8" r="1.1" fill="#14171C" />
-                <circle cx="9.8" cy="6.2" r="1.1" fill="#14171C" />
-                <circle cx="9.8" cy="17.8" r="1.1" fill="#14171C" />
-                <rect x="15" y="4.5" width="11" height="15" rx="3" opacity="0.92" />
-                <polygon points="18.8,9.2 23.2,12 18.8,14.8" fill="#14171C" />
-              </svg>
-            </div>
-
-            <h1 className="text-xl font-bold tracking-tight text-white">
-              Starting CloudStream
-            </h1>
-            <p className="mt-2 text-sm text-[var(--text-secondary)]">
-              {runtimeBootState.message || 'Preparing your streaming environment...'}
-            </p>
-
-            <div className="mt-6 space-y-2">
-              <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
-                <div
-                  className="h-full rounded-full bg-[var(--accent-brand)] transition-all duration-500 ease-out"
-                  style={{ width: `${pct}%` }}
-                />
+        <div
+          className="h-full overflow-y-auto px-6 pt-2 pb-8 space-y-6"
+          aria-busy="true"
+          aria-label="Loading CloudStream"
+        >
+          {/* Shimmer Hero matching active layout */}
+          {uiLayout === 'bento' ? (
+            <section className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12">
+              <div className="skeleton-shimmer h-[340px] rounded-3xl border border-white/[0.06] lg:col-span-8 lg:h-[380px]" />
+              <aside className="flex h-[340px] flex-col gap-3 rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-4 lg:col-span-4 lg:h-[380px]">
+                <div className="skeleton-shimmer h-5 w-40 rounded-lg" />
+                <div className="flex-1 space-y-2.5">
+                  {Array.from({ length: 4 }).map((_, idx) => (
+                    <div
+                      key={`boot-bento-${idx}`}
+                      className="flex items-center gap-3 rounded-2xl border border-white/[0.05] bg-[var(--bg-stage)] p-2"
+                    >
+                      <div className="skeleton-shimmer h-12 w-20 shrink-0 rounded-xl" />
+                      <div className="flex-1 space-y-2">
+                        <div className="skeleton-shimmer h-3.5 w-3/4 rounded" />
+                        <div className="skeleton-shimmer h-2.5 w-1/2 rounded" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </aside>
+            </section>
+          ) : uiLayout === 'dock' ? (
+            <section className="grid grid-cols-1 overflow-hidden rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] md:grid-cols-12">
+              <div className="flex flex-col justify-between gap-6 p-6 md:col-span-5 lg:p-8">
+                <div className="space-y-3">
+                  <div className="skeleton-shimmer h-3.5 w-20 rounded-full" />
+                  <div className="flex gap-2">
+                    <div className="skeleton-shimmer h-6 w-16 rounded-full" />
+                    <div className="skeleton-shimmer h-6 w-12 rounded-full" />
+                    <div className="skeleton-shimmer h-6 w-14 rounded-full" />
+                  </div>
+                </div>
+                <div className="space-y-3">
+                  <div className="skeleton-shimmer h-8 w-4/5 rounded-xl" />
+                  <div className="skeleton-shimmer h-4 w-1/2 rounded-lg" />
+                </div>
+                <div className="flex gap-2.5">
+                  <div className="skeleton-shimmer h-10 w-28 rounded-full" />
+                  <div className="skeleton-shimmer h-10 w-24 rounded-full" />
+                </div>
               </div>
-              <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
-                <span>
-                  {runtimeBootState.phase === 'extracting'
-                    ? 'First-run setup takes just a moment...'
-                    : runtimeBootState.phase === 'loading_plugins'
-                    ? 'Loading installed extensions...'
-                    : 'Initializing runtime...'}
-                </span>
-                <span className="tabular-nums text-[var(--accent-brand)]">{pct}%</span>
-              </div>
+              <div className="skeleton-shimmer min-h-[250px] md:col-span-7 md:min-h-[340px]" />
+            </section>
+          ) : (
+            <section className="flex items-center gap-3.5">
+              <div className="skeleton-shimmer h-[300px] min-w-0 flex-1 rounded-3xl border border-white/[0.06] sm:h-[330px] lg:h-[360px]" />
+              {uiLayout === 'serivia' && (
+                <div className="hidden w-[190px] shrink-0 items-center gap-3 md:flex lg:w-[250px]">
+                  <div className="skeleton-shimmer h-[265px] w-[135px] shrink-0 rounded-3xl lg:h-[310px] lg:w-[175px]" />
+                  <div className="skeleton-shimmer h-[225px] min-w-[44px] flex-1 rounded-3xl opacity-70 lg:h-[265px]" />
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Shimmer Category Pills */}
+          <div className="flex items-center gap-2 overflow-hidden">
+            {Array.from({ length: 7 }).map((_, idx) => (
+              <div
+                key={`boot-pill-${idx}`}
+                className="skeleton-shimmer h-9 shrink-0 rounded-full"
+                style={{ width: `${idx === 0 ? 58 : 74 + (idx % 3) * 20}px` }}
+              />
+            ))}
+          </div>
+
+          {/* Shimmer Media Cards Grid */}
+          <div className="space-y-4">
+            <div className="skeleton-shimmer h-5 w-44 rounded-lg" />
+            <div className={`grid gap-4 ${gridColsClass}`}>
+              {Array.from({ length: 12 }).map((_, idx) => (
+                <div key={`boot-card-${idx}`} className="space-y-2.5">
+                  <div className="skeleton-shimmer aspect-[2/3] w-full rounded-2xl border border-white/[0.05]" />
+                  <div className="skeleton-shimmer h-3.5 w-4/5 rounded-md" />
+                  <div className="skeleton-shimmer h-2.5 w-1/2 rounded-md" />
+                </div>
+              ))}
             </div>
           </div>
         </div>
@@ -1349,9 +1392,22 @@ export function HomePage() {
 
       {/* Feed Content */}
       {loading ? (
-        <div className="flex flex-col items-center justify-center py-20 text-[var(--text-secondary)]">
-          <Loader2 className="mb-3 h-7 w-7 animate-spin text-[var(--accent-brand)]" />
-          <p className="text-sm">Loading home feed from {activeProvider}...</p>
+        <div className="space-y-8" aria-busy="true" aria-label="Loading feed">
+          <div className="space-y-3.5">
+            <div className="flex items-center justify-between">
+              <div className="skeleton-shimmer h-5 w-40 rounded-lg" />
+              <div className="skeleton-shimmer h-3.5 w-16 rounded-md" />
+            </div>
+            <div className={`grid gap-4 ${gridColsClass}`}>
+              {Array.from({ length: 12 }).map((_, idx) => (
+                <div key={`feed-shimmer-${idx}`} className="space-y-2.5">
+                  <div className="skeleton-shimmer aspect-[2/3] w-full rounded-2xl border border-white/[0.05]" />
+                  <div className="skeleton-shimmer h-3.5 w-4/5 rounded-md" />
+                  <div className="skeleton-shimmer h-2.5 w-1/2 rounded-md" />
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       ) : error ? (
         <div className="rounded-2xl border border-red-500/25 bg-red-500/10 p-5 text-sm text-red-200">

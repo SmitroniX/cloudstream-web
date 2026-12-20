@@ -46,24 +46,14 @@ export function OnboardingGuideModal() {
   useEffect(() => {
     if (!settingsLoaded || checkedOnceRef.current) return;
     checkedOnceRef.current = true;
-
-    let doneLocal = false;
-    try {
-      doneLocal = localStorage.getItem(ONBOARDING_DONE_KEY) === '1';
-    } catch {
-      doneLocal = false;
-    }
-
-    if (settings.hasCompletedOnboarding || doneLocal) {
+    // Do not auto-open the onboarding popup on app startup; keep it replayable via Guide & Help.
+    if (settings.hasCompletedOnboarding) {
       try {
         localStorage.setItem(ONBOARDING_DONE_KEY, '1');
       } catch {
         // ignore storage errors
       }
-      return;
     }
-
-    setOpen(true);
   }, [settingsLoaded, settings.hasCompletedOnboarding]);
 
   useEffect(() => {

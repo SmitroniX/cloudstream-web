@@ -202,6 +202,37 @@ html[data-theme="light"] .keep-dark-overlay .text-slate-300 {
   scrollbar-width: none;
 }
 
+/* Smooth theme-aware card shimmer skeleton */
+@keyframes cs-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--bg-control) 25%,
+    var(--bg-control-hover) 50%,
+    var(--bg-control) 75%
+  );
+  background-size: 200% 100%;
+  animation: cs-shimmer 1.45s ease-in-out infinite;
+}
+
+html[data-theme="light"] .skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    #e5e7eb 25%,
+    #f3f4f6 50%,
+    #e5e7eb 75%
+  );
+  background-size: 200% 100%;
+}
+
 /* Video cue default styling hook */
 video::cue {
   line-height: 1.4;
