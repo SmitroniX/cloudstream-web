@@ -229,6 +229,7 @@ export function HomePage() {
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fetchedProvider, setFetchedProvider] = useState<string | null>(null);
   const [heroBusy, setHeroBusy] = useState(false);
   const [heroIndex, setHeroIndex] = useState(0);
   const [heroPressed, setHeroPressed] = useState(false);
@@ -275,6 +276,7 @@ export function HomePage() {
       } catch (err) {
         setError(extractErrorMessage(err));
       } finally {
+        if (!append) setFetchedProvider(providerName);
         setLoading(false);
         setLoadingMore(false);
       }
@@ -508,6 +510,95 @@ export function HomePage() {
       ? 'grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5'
       : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6';
 
+  const renderFullHomeShimmer = () => (
+    <div
+      className="h-full overflow-y-auto px-6 pt-2 pb-8 space-y-6"
+      aria-busy="true"
+      aria-label="Loading CloudStream"
+    >
+      {/* Shimmer Hero matching active layout */}
+      {uiLayout === 'bento' ? (
+        <section className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12">
+          <div className="skeleton-shimmer h-[340px] rounded-3xl border border-white/[0.06] lg:col-span-8 lg:h-[380px]" />
+          <aside className="flex h-[340px] flex-col gap-3 rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-4 lg:col-span-4 lg:h-[380px]">
+            <div className="skeleton-shimmer h-5 w-40 rounded-lg" />
+            <div className="flex-1 space-y-2.5">
+              {Array.from({ length: 4 }).map((_, idx) => (
+                <div
+                  key={`boot-bento-${idx}`}
+                  className="flex items-center gap-3 rounded-2xl border border-white/[0.05] bg-[var(--bg-stage)] p-2"
+                >
+                  <div className="skeleton-shimmer h-12 w-20 shrink-0 rounded-xl" />
+                  <div className="flex-1 space-y-2">
+                    <div className="skeleton-shimmer h-3.5 w-3/4 rounded" />
+                    <div className="skeleton-shimmer h-2.5 w-1/2 rounded" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </aside>
+        </section>
+      ) : uiLayout === 'dock' ? (
+        <section className="grid grid-cols-1 overflow-hidden rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] md:grid-cols-12">
+          <div className="flex flex-col justify-between gap-6 p-6 md:col-span-5 lg:p-8">
+            <div className="space-y-3">
+              <div className="skeleton-shimmer h-3.5 w-20 rounded-full" />
+              <div className="flex gap-2">
+                <div className="skeleton-shimmer h-6 w-16 rounded-full" />
+                <div className="skeleton-shimmer h-6 w-12 rounded-full" />
+                <div className="skeleton-shimmer h-6 w-14 rounded-full" />
+              </div>
+            </div>
+            <div className="space-y-3">
+              <div className="skeleton-shimmer h-8 w-4/5 rounded-xl" />
+              <div className="skeleton-shimmer h-4 w-1/2 rounded-lg" />
+            </div>
+            <div className="flex gap-2.5">
+              <div className="skeleton-shimmer h-10 w-28 rounded-full" />
+              <div className="skeleton-shimmer h-10 w-24 rounded-full" />
+            </div>
+          </div>
+          <div className="skeleton-shimmer min-h-[250px] md:col-span-7 md:min-h-[340px]" />
+        </section>
+      ) : (
+        <section className="flex items-center gap-3.5">
+          <div className="skeleton-shimmer h-[300px] min-w-0 flex-1 rounded-3xl border border-white/[0.06] sm:h-[330px] lg:h-[360px]" />
+          {uiLayout === 'serivia' && (
+            <div className="hidden w-[190px] shrink-0 items-center gap-3 md:flex lg:w-[250px]">
+              <div className="skeleton-shimmer h-[265px] w-[135px] shrink-0 rounded-3xl lg:h-[310px] lg:w-[175px]" />
+              <div className="skeleton-shimmer h-[225px] min-w-[44px] flex-1 rounded-3xl opacity-70 lg:h-[265px]" />
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Shimmer Category Pills */}
+      <div className="flex items-center gap-2 overflow-hidden">
+        {Array.from({ length: 7 }).map((_, idx) => (
+          <div
+            key={`boot-pill-${idx}`}
+            className="skeleton-shimmer h-9 shrink-0 rounded-full"
+            style={{ width: `${idx === 0 ? 58 : 74 + (idx % 3) * 20}px` }}
+          />
+        ))}
+      </div>
+
+      {/* Shimmer Media Cards Grid */}
+      <div className="space-y-4">
+        <div className="skeleton-shimmer h-5 w-44 rounded-lg" />
+        <div className={`grid gap-4 ${gridColsClass}`}>
+          {Array.from({ length: 12 }).map((_, idx) => (
+            <div key={`boot-card-${idx}`} className="space-y-2.5">
+              <div className="skeleton-shimmer aspect-[2/3] w-full rounded-2xl border border-white/[0.05]" />
+              <div className="skeleton-shimmer h-3.5 w-4/5 rounded-md" />
+              <div className="skeleton-shimmer h-2.5 w-1/2 rounded-md" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
   if (providers.length === 0) {
     const isBooting =
       runtimeBootState.phase === 'extracting' ||
@@ -515,94 +606,7 @@ export function HomePage() {
       runtimeBootState.phase === 'loading_plugins';
 
     if (isBooting) {
-      return (
-        <div
-          className="h-full overflow-y-auto px-6 pt-2 pb-8 space-y-6"
-          aria-busy="true"
-          aria-label="Loading CloudStream"
-        >
-          {/* Shimmer Hero matching active layout */}
-          {uiLayout === 'bento' ? (
-            <section className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12">
-              <div className="skeleton-shimmer h-[340px] rounded-3xl border border-white/[0.06] lg:col-span-8 lg:h-[380px]" />
-              <aside className="flex h-[340px] flex-col gap-3 rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-4 lg:col-span-4 lg:h-[380px]">
-                <div className="skeleton-shimmer h-5 w-40 rounded-lg" />
-                <div className="flex-1 space-y-2.5">
-                  {Array.from({ length: 4 }).map((_, idx) => (
-                    <div
-                      key={`boot-bento-${idx}`}
-                      className="flex items-center gap-3 rounded-2xl border border-white/[0.05] bg-[var(--bg-stage)] p-2"
-                    >
-                      <div className="skeleton-shimmer h-12 w-20 shrink-0 rounded-xl" />
-                      <div className="flex-1 space-y-2">
-                        <div className="skeleton-shimmer h-3.5 w-3/4 rounded" />
-                        <div className="skeleton-shimmer h-2.5 w-1/2 rounded" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </aside>
-            </section>
-          ) : uiLayout === 'dock' ? (
-            <section className="grid grid-cols-1 overflow-hidden rounded-3xl border border-white/[0.06] bg-[var(--bg-sidebar)] md:grid-cols-12">
-              <div className="flex flex-col justify-between gap-6 p-6 md:col-span-5 lg:p-8">
-                <div className="space-y-3">
-                  <div className="skeleton-shimmer h-3.5 w-20 rounded-full" />
-                  <div className="flex gap-2">
-                    <div className="skeleton-shimmer h-6 w-16 rounded-full" />
-                    <div className="skeleton-shimmer h-6 w-12 rounded-full" />
-                    <div className="skeleton-shimmer h-6 w-14 rounded-full" />
-                  </div>
-                </div>
-                <div className="space-y-3">
-                  <div className="skeleton-shimmer h-8 w-4/5 rounded-xl" />
-                  <div className="skeleton-shimmer h-4 w-1/2 rounded-lg" />
-                </div>
-                <div className="flex gap-2.5">
-                  <div className="skeleton-shimmer h-10 w-28 rounded-full" />
-                  <div className="skeleton-shimmer h-10 w-24 rounded-full" />
-                </div>
-              </div>
-              <div className="skeleton-shimmer min-h-[250px] md:col-span-7 md:min-h-[340px]" />
-            </section>
-          ) : (
-            <section className="flex items-center gap-3.5">
-              <div className="skeleton-shimmer h-[300px] min-w-0 flex-1 rounded-3xl border border-white/[0.06] sm:h-[330px] lg:h-[360px]" />
-              {uiLayout === 'serivia' && (
-                <div className="hidden w-[190px] shrink-0 items-center gap-3 md:flex lg:w-[250px]">
-                  <div className="skeleton-shimmer h-[265px] w-[135px] shrink-0 rounded-3xl lg:h-[310px] lg:w-[175px]" />
-                  <div className="skeleton-shimmer h-[225px] min-w-[44px] flex-1 rounded-3xl opacity-70 lg:h-[265px]" />
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* Shimmer Category Pills */}
-          <div className="flex items-center gap-2 overflow-hidden">
-            {Array.from({ length: 7 }).map((_, idx) => (
-              <div
-                key={`boot-pill-${idx}`}
-                className="skeleton-shimmer h-9 shrink-0 rounded-full"
-                style={{ width: `${idx === 0 ? 58 : 74 + (idx % 3) * 20}px` }}
-              />
-            ))}
-          </div>
-
-          {/* Shimmer Media Cards Grid */}
-          <div className="space-y-4">
-            <div className="skeleton-shimmer h-5 w-44 rounded-lg" />
-            <div className={`grid gap-4 ${gridColsClass}`}>
-              {Array.from({ length: 12 }).map((_, idx) => (
-                <div key={`boot-card-${idx}`} className="space-y-2.5">
-                  <div className="skeleton-shimmer aspect-[2/3] w-full rounded-2xl border border-white/[0.05]" />
-                  <div className="skeleton-shimmer h-3.5 w-4/5 rounded-md" />
-                  <div className="skeleton-shimmer h-2.5 w-1/2 rounded-md" />
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      );
+      return renderFullHomeShimmer();
     }
 
     if (runtimeBootState.phase === 'error') {
@@ -671,6 +675,16 @@ export function HomePage() {
         </div>
       </div>
     );
+  }
+
+  // Keep the SAME single full-page shimmer seamlessly until the initial home feed arrives
+  // (avoids jumping from boot shimmer into a second smaller feed shimmer).
+  if (
+    sections.length === 0 &&
+    !error &&
+    (loading || (Boolean(activeProvider) && fetchedProvider !== activeProvider))
+  ) {
+    return renderFullHomeShimmer();
   }
 
   const currentHero = heroSlides[heroIndex];
