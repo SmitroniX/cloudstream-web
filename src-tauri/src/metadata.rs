@@ -2,13 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use cs_core::models::{ActorBioResult, EnrichedActor, EnrichedMediaMetadata};
+use cs_core::models::{ActorBioResult, EnrichedActor, EnrichedMediaMetadata, SkipSegment};
 use serde::Deserialize;
 use tracing::{debug, warn};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 const MEDIA_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const BIO_CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+const SKIP_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 const MAX_CACHE_ENTRIES: usize = 512;
 const MAX_ACTORS: usize = 25;
 
@@ -18,11 +19,12 @@ struct CacheEntry<T> {
     expires_at: Instant,
 }
 
-/// In-memory TTL cache for enriched media metadata and Wikipedia actor biographies.
+/// In-memory TTL cache for enriched media metadata, Wikipedia actor bios, and skip timestamps.
 #[derive(Default)]
 pub struct MetadataCache {
     media: Mutex<HashMap<String, CacheEntry<EnrichedMediaMetadata>>>,
     bios: Mutex<HashMap<String, CacheEntry<ActorBioResult>>>,
+    skip_segments: Mutex<HashMap<String, CacheEntry<Vec<SkipSegment>>>>,
 }
 
 impl MetadataCache {
@@ -89,6 +91,349 @@ impl MetadataCache {
             },
         );
     }
+
+    pub fn get_skip_segments(&self, key: &str) -> Option<Vec<SkipSegment>> {
+        let now = Instant::now();
+        let mut guard = self
+            .skip_segments
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = guard.get(key) {
+            if entry.expires_at > now {
+                return Some(entry.value.clone());
+            }
+        }
+        guard.remove(key);
+        None
+    }
+
+    pub fn insert_skip_segments(&self, key: String, value: Vec<SkipSegment>) {
+        let now = Instant::now();
+        let mut guard = self
+            .skip_segments
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if guard.len() >= MAX_CACHE_ENTRIES {
+            guard.retain(|_, v| v.expires_at > now);
+            if guard.len() >= MAX_CACHE_ENTRIES {
+                guard.clear();
+            }
+        }
+        guard.insert(
+            key,
+            CacheEntry {
+                value,
+                expires_at: now + SKIP_CACHE_TTL,
+            },
+        );
+    }
+}
+
+/// Cached entry point for fetching Intro/Opening, Recap, and Outro/Credits skip timestamps.
+#[allow(clippy::too_many_arguments)]
+pub async fn get_skip_segments_cached(
+    client: &reqwest::Client,
+    cache: &MetadataCache,
+    title: &str,
+    tv_type: Option<&str>,
+    season: Option<i32>,
+    episode: Option<i32>,
+    duration_secs: Option<f64>,
+    imdb_id: Option<&str>,
+    mal_id: Option<i64>,
+) -> Vec<SkipSegment> {
+    let cleaned = clean_title(title);
+    let cache_key = format!(
+        "{}|{}|{}|{}|{}|{}",
+        cleaned.to_ascii_lowercase(),
+        tv_type.unwrap_or_default().trim().to_ascii_lowercase(),
+        season.map(|v| v.to_string()).unwrap_or_default(),
+        episode.map(|v| v.to_string()).unwrap_or_default(),
+        imdb_id.unwrap_or_default().trim().to_ascii_lowercase(),
+        mal_id.map(|v| v.to_string()).unwrap_or_default(),
+    );
+
+    if let Some(cached) = cache.get_skip_segments(&cache_key) {
+        return cached;
+    }
+
+    let segments = fetch_skip_segments(
+        client,
+        &cleaned,
+        tv_type,
+        season,
+        episode,
+        duration_secs,
+        imdb_id,
+        mal_id,
+    )
+    .await;
+
+    cache.insert_skip_segments(cache_key, segments.clone());
+    segments
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_skip_segments(
+    client: &reqwest::Client,
+    cleaned_title: &str,
+    tv_type: Option<&str>,
+    season: Option<i32>,
+    episode: Option<i32>,
+    duration_secs: Option<f64>,
+    imdb_id: Option<&str>,
+    mal_id: Option<i64>,
+) -> Vec<SkipSegment> {
+    let type_lc = tv_type.unwrap_or_default().trim().to_ascii_lowercase();
+    let is_anime_hint = type_lc.contains("anime")
+        || type_lc.contains("ova")
+        || type_lc.contains("cartoon")
+        || mal_id.is_some();
+    let is_movie_hint = type_lc.contains("movie") && !is_anime_hint && episode.is_none();
+
+    let introdb_fut = fetch_introdb_for_title(
+        client,
+        cleaned_title,
+        is_movie_hint,
+        season,
+        episode,
+        imdb_id,
+    );
+
+    let should_query_aniskip = (is_anime_hint || episode.is_some()) && episode.unwrap_or(1) >= 1;
+    let aniskip_fut = async {
+        if !should_query_aniskip {
+            return Vec::new();
+        }
+        let ep = episode.unwrap_or(1);
+        fetch_aniskip_for_title(client, cleaned_title, ep, duration_secs, mal_id, is_anime_hint)
+            .await
+    };
+
+    let (introdb_segs, aniskip_segs) = tokio::join!(introdb_fut, aniskip_fut);
+
+    let mut out: Vec<SkipSegment> = Vec::new();
+    let mut seen_types: HashSet<String> = HashSet::new();
+    let primary = if is_anime_hint {
+        aniskip_segs.into_iter().chain(introdb_segs)
+    } else {
+        introdb_segs.into_iter().chain(aniskip_segs)
+    };
+    for seg in primary {
+        if seg.end_secs <= seg.start_secs + 3.0 {
+            continue;
+        }
+        if seen_types.insert(seg.skip_type.clone()) {
+            out.push(seg);
+        }
+    }
+    out.sort_by(|a, b| {
+        a.start_secs
+            .partial_cmp(&b.start_secs)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out
+}
+
+async fn fetch_introdb_for_title(
+    client: &reqwest::Client,
+    cleaned_title: &str,
+    is_movie: bool,
+    season: Option<i32>,
+    episode: Option<i32>,
+    provided_imdb: Option<&str>,
+) -> Vec<SkipSegment> {
+    let resolved_imdb = match provided_imdb.map(str::trim).filter(|s| s.starts_with("tt")) {
+        Some(id) => Some(id.to_string()),
+        None => {
+            if cleaned_title.is_empty() {
+                return Vec::new();
+            }
+            let kind = if is_movie { "movie" } else { "series" };
+            let outcome = fetch_cinemeta(client, cleaned_title, None, kind, None).await;
+            outcome.and_then(|o| o.metadata.imdb_id)
+        }
+    };
+
+    let Some(imdb_id) = resolved_imdb else {
+        return Vec::new();
+    };
+
+    let url = if !is_movie && episode.is_some() {
+        let s = season.unwrap_or(1).max(1);
+        let e = episode.unwrap_or(1).max(1);
+        format!(
+            "https://api.introdb.app/segments?imdb_id={}&season={s}&episode={e}",
+            percent_encode(&imdb_id)
+        )
+    } else {
+        format!(
+            "https://api.introdb.app/segments?imdb_id={}",
+            percent_encode(&imdb_id)
+        )
+    };
+
+    let resp = match client.get(&url).timeout(REQUEST_TIMEOUT).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            debug!("IntroDB returned {} for {imdb_id}", r.status());
+            return Vec::new();
+        }
+        Err(err) => {
+            debug!("IntroDB request failed for {imdb_id}: {err}");
+            return Vec::new();
+        }
+    };
+
+    let body = match resp.text().await {
+        Ok(t) => t,
+        Err(_) => return Vec::new(),
+    };
+    parse_introdb_segments_json(&body)
+}
+
+async fn resolve_mal_id_via_anilist(client: &reqwest::Client, title: &str) -> Option<i64> {
+    if title.trim().is_empty() {
+        return None;
+    }
+    let payload = serde_json::json!({
+        "query": "query ($search: String) { Media(search: $search, type: ANIME) { idMal } }",
+        "variables": { "search": title },
+    });
+    let resp = client
+        .post("https://graphql.anilist.co")
+        .timeout(REQUEST_TIMEOUT)
+        .json(&payload)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: serde_json::Value = resp.json().await.ok()?;
+    json.pointer("/data/Media/idMal")?.as_i64()
+}
+
+async fn fetch_aniskip_for_title(
+    client: &reqwest::Client,
+    cleaned_title: &str,
+    episode: i32,
+    duration_secs: Option<f64>,
+    provided_mal_id: Option<i64>,
+    is_anime_hint: bool,
+) -> Vec<SkipSegment> {
+    let mal_id = match provided_mal_id {
+        Some(id) if id > 0 => Some(id),
+        _ if is_anime_hint => resolve_mal_id_via_anilist(client, cleaned_title).await,
+        _ => None,
+    };
+
+    let Some(mal_id) = mal_id else {
+        return Vec::new();
+    };
+
+    let ep_len = duration_secs
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map(|d| format!("{d:.0}"))
+        .unwrap_or_else(|| "0".to_string());
+    let url = format!(
+        "https://api.aniskip.com/v2/skip-times/{mal_id}/{episode}?types=op&types=mixed-op&types=recap&types=ed&types=mixed-ed&episodeLength={ep_len}"
+    );
+    let resp = match client.get(&url).timeout(REQUEST_TIMEOUT).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            debug!("AniSkip returned {} for mal={mal_id} ep={episode}", r.status());
+            return Vec::new();
+        }
+        Err(err) => {
+            debug!("AniSkip request failed for mal={mal_id} ep={episode}: {err}");
+            return Vec::new();
+        }
+    };
+
+    let body = match resp.text().await {
+        Ok(t) => t,
+        Err(_) => return Vec::new(),
+    };
+    parse_aniskip_results_json(&body)
+}
+
+pub fn parse_introdb_segments_json(json: &str) -> Vec<SkipSegment> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let specs: [(&str, &str, &str); 3] = [
+        ("intro", "opening", "Skip Intro"),
+        ("recap", "recap", "Skip Recap"),
+        ("outro", "ending", "Skip Credits"),
+    ];
+    for (field, skip_type, label) in specs {
+        if let Some(obj) = val.get(field).and_then(|v| v.as_object()) {
+            let start = obj
+                .get("start_sec")
+                .and_then(|v| v.as_f64())
+                .or_else(|| obj.get("start_ms").and_then(|v| v.as_f64()).map(|ms| ms / 1000.0));
+            let end = obj
+                .get("end_sec")
+                .and_then(|v| v.as_f64())
+                .or_else(|| obj.get("end_ms").and_then(|v| v.as_f64()).map(|ms| ms / 1000.0));
+            if let (Some(s), Some(e)) = (start, end) {
+                if s.is_finite() && e.is_finite() && s >= 0.0 && e > s + 3.0 {
+                    out.push(SkipSegment {
+                        skip_type: skip_type.to_string(),
+                        label: label.to_string(),
+                        start_secs: s,
+                        end_secs: e,
+                        source: "introdb".to_string(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_aniskip_results_json(json: &str) -> Vec<SkipSegment> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(results) = val.get("results").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in results {
+        let raw_type = item
+            .get("skipType")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let (skip_type, label) = match raw_type.as_str() {
+            "op" | "mixed-op" => ("opening", "Skip Opening"),
+            "recap" => ("recap", "Skip Recap"),
+            "ed" | "mixed-ed" => ("ending", "Skip Credits"),
+            _ => continue,
+        };
+        let start = item
+            .pointer("/interval/startTime")
+            .and_then(|v| v.as_f64());
+        let end = item
+            .pointer("/interval/endTime")
+            .and_then(|v| v.as_f64());
+        if let (Some(s), Some(e)) = (start, end) {
+            if s.is_finite() && e.is_finite() && s >= 0.0 && e > s + 3.0 {
+                out.push(SkipSegment {
+                    skip_type: skip_type.to_string(),
+                    label: label.to_string(),
+                    start_secs: s,
+                    end_secs: e,
+                    source: "aniskip".to_string(),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Cached entry point for enriching media metadata from public endpoints.
@@ -1915,5 +2260,45 @@ Critics praised it.
         assert_eq!(merged[0].name, "Actor A");
         assert_eq!(merged[1].role.as_deref(), Some("Hero"));
         assert_eq!(merged[2].name, "Actor C");
+    }
+
+    #[test]
+    fn parses_introdb_segments_json() {
+        let sample = r#"{
+            "imdb_id": "tt0903747",
+            "intro": {"start_sec": 2.5, "end_sec": 58.0},
+            "recap": {"start_ms": 60000, "end_ms": 95000},
+            "outro": {"start_sec": 3431, "end_sec": 3500}
+        }"#;
+        let segs = parse_introdb_segments_json(sample);
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[0].skip_type, "opening");
+        assert_eq!(segs[0].label, "Skip Intro");
+        assert_eq!(segs[0].start_secs, 2.5);
+        assert_eq!(segs[0].end_secs, 58.0);
+        assert_eq!(segs[1].skip_type, "recap");
+        assert_eq!(segs[1].start_secs, 60.0);
+        assert_eq!(segs[1].end_secs, 95.0);
+        assert_eq!(segs[2].skip_type, "ending");
+        assert_eq!(segs[2].start_secs, 3431.0);
+    }
+
+    #[test]
+    fn parses_aniskip_results_json() {
+        let sample = r#"{
+            "found": true,
+            "results": [
+                {"skipType": "op", "interval": {"startTime": 28.7, "endTime": 118.7}},
+                {"skipType": "recap", "interval": {"startTime": 132.7, "endTime": 201.3}},
+                {"skipType": "ed", "interval": {"startTime": 1388.0, "endTime": 1500.0}}
+            ]
+        }"#;
+        let segs = parse_aniskip_results_json(sample);
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[0].skip_type, "opening");
+        assert_eq!(segs[0].label, "Skip Opening");
+        assert_eq!(segs[0].source, "aniskip");
+        assert_eq!(segs[1].skip_type, "recap");
+        assert_eq!(segs[2].skip_type, "ending");
     }
 }

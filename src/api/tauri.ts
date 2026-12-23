@@ -22,6 +22,7 @@ import {
   type RuntimeStatus,
   type SearchItem,
   type SitePlugin,
+  type SkipSegment,
   type StorageStats,
   type StreamMediaInfo,
   type SuggestedRepo,
@@ -384,6 +385,27 @@ export async function getActorBio(name: string): Promise<ActorBioResult> {
     return { name };
   }
   return call<ActorBioResult>('get_actor_bio', { name });
+}
+
+export async function getSkipSegments(params: {
+  title: string;
+  tvType?: string | null;
+  season?: number | null;
+  episode?: number | null;
+  durationSecs?: number | null;
+  imdbId?: string | null;
+  malId?: number | null;
+}): Promise<SkipSegment[]> {
+  if (!isTauriEnv()) return [];
+  return call<SkipSegment[]>('get_skip_segments', {
+    title: params.title,
+    tvType: params.tvType ?? null,
+    season: params.season ?? null,
+    episode: params.episode ?? null,
+    durationSecs: params.durationSecs ?? null,
+    imdbId: params.imdbId ?? null,
+    malId: params.malId ?? null,
+  });
 }
 
 const imageProxyCache = new Map<string, string>();

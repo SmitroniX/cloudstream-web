@@ -35,9 +35,11 @@ import { useApp, type PlaybackSession } from '../context/AppContext';
 import { useWatchTogether } from '../context/WatchTogetherContext';
 import type {
   NativeExternalSubtitle,
+  NativePlayerChapter,
   NativePlayerState,
   NativePlayerTrack,
   ResizeMode,
+  SkipSegment,
   StreamMediaInfo,
   StreamPerformanceMode,
   StreamStatsSnapshot,
@@ -60,6 +62,101 @@ const RESIZE_MODES: ResizeMode[] = ['contain', 'cover', 'fill'];
 const HUD_IDLE_MS = 10_000;
 const TIME_UPDATE_THROTTLE_MS = 250;
 const POINTER_MOVE_THROTTLE_MS = 250;
+
+function classifyChapterToSkip(
+  chapter: NativePlayerChapter,
+  fallbackDuration: number,
+): SkipSegment | null {
+  const title = chapter.title.trim();
+  const lower = title.toLowerCase();
+  const start = chapter.time;
+  const end =
+    chapter.endTime != null && chapter.endTime > start
+      ? chapter.endTime
+      : fallbackDuration > start
+      ? fallbackDuration
+      : 0;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end - start < 4 || end - start > 360) {
+    return null;
+  }
+  if (/\b(op|opening|intro|theme\s*song)\b/.test(lower)) {
+    return {
+      skipType: 'opening',
+      label: lower.includes('opening') || /\bop\b/.test(lower) ? 'Skip Opening' : 'Skip Intro',
+      startSecs: start,
+      endSecs: end,
+      source: 'chapter',
+    };
+  }
+  if (/\b(recap|previously)\b/.test(lower)) {
+    return {
+      skipType: 'recap',
+      label: 'Skip Recap',
+      startSecs: start,
+      endSecs: end,
+      source: 'chapter',
+    };
+  }
+  if (/\b(ed|ending|outro|credits|end\s*credits)\b/.test(lower)) {
+    return {
+      skipType: 'ending',
+      label: 'Skip Credits',
+      startSecs: start,
+      endSecs: end,
+      source: 'chapter',
+    };
+  }
+  if (/\bpreview\b/.test(lower)) {
+    return {
+      skipType: 'preview',
+      label: 'Skip Preview',
+      startSecs: start,
+      endSecs: end,
+      source: 'chapter',
+    };
+  }
+  return null;
+}
+
+function extractSkipExternalIds(externalIds?: Record<string, string> | null): {
+  imdbId: string | null;
+  malId: number | null;
+} {
+  let imdbId: string | null = null;
+  let malId: number | null = null;
+  if (!externalIds) return { imdbId, malId };
+  for (const [k, v] of Object.entries(externalIds)) {
+    const key = k.trim().toLowerCase();
+    const val = (v ?? '').trim();
+    if (!val) continue;
+    if (!imdbId && (key.includes('imdb') || /^tt\d{5,}$/i.test(val))) {
+      const m = val.match(/tt\d{5,}/i);
+      if (m) imdbId = m[0];
+    }
+    if (malId == null && (key === 'myanimelist' || key === 'mal' || key === 'malid')) {
+      const parsed = Number.parseInt(val.replace(/[^\d]/g, ''), 10);
+      if (Number.isFinite(parsed) && parsed > 0) malId = parsed;
+    }
+  }
+  return { imdbId, malId };
+}
+
+function chaptersEqual(
+  a: NativePlayerChapter[],
+  b: NativePlayerChapter[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].title !== b[i].title ||
+      a[i].time !== b[i].time ||
+      (a[i].endTime ?? null) !== (b[i].endTime ?? null)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 const LANGUAGE_TAGS = [
   'Hindi',
@@ -339,6 +436,11 @@ export function VideoPlayer({
   const [nativeAudioTracks, setNativeAudioTracks] = useState<NativePlayerTrack[]>([]);
   const [nativeSubtitleTracks, setNativeSubtitleTracks] = useState<NativePlayerTrack[]>([]);
   const [nativeVideoTracks, setNativeVideoTracks] = useState<NativePlayerTrack[]>([]);
+  const [nativeChapters, setNativeChapters] = useState<NativePlayerChapter[]>([]);
+  const [remoteSkipSegments, setRemoteSkipSegments] = useState<SkipSegment[]>([]);
+  const [dismissedSkipKeys, setDismissedSkipKeys] = useState<Set<string>>(() => new Set());
+  const [nextEpDismissed, setNextEpDismissed] = useState(false);
+  const [nextEpCountdown, setNextEpCountdown] = useState<number | null>(null);
   const [nativeSelectedAid, setNativeSelectedAid] = useState<number | null>(null);
   const [nativeSelectedSid, setNativeSelectedSid] = useState<number | null>(null);
   const [nativeSelectedVid, setNativeSelectedVid] = useState<number | null>(null);
@@ -1427,6 +1529,12 @@ export function VideoPlayer({
       setNativeVideoTracks((prev) =>
         tracksEqual(prev, st.videoTracks) ? prev : st.videoTracks,
       );
+      if (Array.isArray(st.chapters)) {
+        const nextChapters = st.chapters;
+        setNativeChapters((prev) =>
+          chaptersEqual(prev, nextChapters) ? prev : nextChapters,
+        );
+      }
       setNativeSelectedAid(st.selectedAid ?? null);
       setNativeSelectedSid(st.selectedSid ?? null);
       setNativeSelectedVid(st.selectedVid ?? null);
@@ -1972,6 +2080,13 @@ export function VideoPlayer({
           e.preventDefault();
           toggleMute();
           break;
+        case 's':
+        case 'S':
+          if (activeSkipSegmentRef.current) {
+            e.preventDefault();
+            handleSkipActiveSegmentRef.current();
+          }
+          break;
         case 'f':
         case 'F':
           e.preventDefault();
@@ -2023,6 +2138,159 @@ export function VideoPlayer({
     session.currentEpisodeIndex != null &&
     session.currentEpisodeIndex < session.episodes.length - 1;
   hasNextEpisodeRef.current = hasNextEpisode;
+
+  // Fetch remote skip segments (IntroDB + AniSkip) when episode changes (non-blocking, fail-soft)
+  useEffect(() => {
+    setRemoteSkipSegments([]);
+    setDismissedSkipKeys(new Set());
+    setNextEpDismissed(false);
+    setNextEpCountdown(null);
+    setNativeChapters([]);
+
+    let cancelled = false;
+    const { imdbId, malId } = extractSkipExternalIds(session.externalIds);
+    const epNum =
+      session.episode ??
+      (session.currentEpisodeIndex != null ? session.currentEpisodeIndex + 1 : null);
+
+    api
+      .getSkipSegments({
+        title: session.title,
+        tvType: session.tvType ?? null,
+        season: session.season ?? null,
+        episode: epNum,
+        durationSecs: durationRef.current > 0 ? durationRef.current : null,
+        imdbId,
+        malId,
+      })
+      .then((segs) => {
+        if (!cancelled && Array.isArray(segs)) {
+          setRemoteSkipSegments(segs);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRemoteSkipSegments([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    session.mediaUrl,
+    session.episodeData,
+    session.title,
+    session.tvType,
+    session.season,
+    session.episode,
+    session.currentEpisodeIndex,
+    session.externalIds,
+  ]);
+
+  // Merge embedded video chapters (highest priority) with remote API skip segments
+  const skipSegments = useMemo<SkipSegment[]>(() => {
+    const fallbackDur =
+      Number.isFinite(duration) && duration > 0
+        ? duration
+        : probedMedia?.durationSecs ?? 0;
+    const chapterSegs = nativeChapters
+      .map((ch) => classifyChapterToSkip(ch, fallbackDur))
+      .filter((s): s is SkipSegment => s !== null);
+    const seen = new Set<string>();
+    const merged: SkipSegment[] = [];
+    for (const seg of [...chapterSegs, ...remoteSkipSegments]) {
+      if (seg.endSecs <= seg.startSecs + 3) continue;
+      if (seen.has(seg.skipType)) continue;
+      seen.add(seg.skipType);
+      merged.push(seg);
+    }
+    return merged.sort((a, b) => a.startSecs - b.startSecs);
+  }, [nativeChapters, remoteSkipSegments, duration, probedMedia?.durationSecs]);
+
+  const skipSegmentsRef = useRef<SkipSegment[]>(skipSegments);
+  skipSegmentsRef.current = skipSegments;
+
+  const activeSkipSegment = useMemo<SkipSegment | null>(() => {
+    for (const seg of skipSegments) {
+      const segKey = `${seg.skipType}:${Math.round(seg.startSecs)}:${Math.round(seg.endSecs)}`;
+      if (dismissedSkipKeys.has(segKey)) continue;
+      if (currentTime >= seg.startSecs && currentTime < seg.endSecs - 0.5) {
+        return seg;
+      }
+    }
+    return null;
+  }, [skipSegments, currentTime, dismissedSkipKeys]);
+
+  const activeSkipSegmentRef = useRef<SkipSegment | null>(activeSkipSegment);
+  activeSkipSegmentRef.current = activeSkipSegment;
+
+  const effectiveDurForOverlay =
+    Number.isFinite(duration) && duration > 0
+      ? duration
+      : probedMedia?.durationSecs ?? 0;
+
+  const showNextEpisodeOverlay = useMemo(() => {
+    if (!hasNextEpisode || nextEpDismissed || nextEpBusy || isPopupMode) return false;
+    if (activeSkipSegment?.skipType === 'ending') return true;
+    if (effectiveDurForOverlay >= 180) {
+      return effectiveDurForOverlay - currentTime <= 35 && currentTime > 30;
+    }
+    if (effectiveDurForOverlay >= 60) {
+      return effectiveDurForOverlay - currentTime <= 15 && currentTime > 15;
+    }
+    return false;
+  }, [
+    hasNextEpisode,
+    nextEpDismissed,
+    nextEpBusy,
+    isPopupMode,
+    activeSkipSegment,
+    effectiveDurForOverlay,
+    currentTime,
+  ]);
+
+  const showSkipOverlay =
+    !isPopupMode &&
+    activeSkipSegment !== null &&
+    !(activeSkipSegment.skipType === 'ending' && hasNextEpisode);
+
+  const handleSkipActiveSegment = useCallback(() => {
+    const seg = activeSkipSegmentRef.current;
+    if (!seg) return;
+    const maxDur = durationRef.current;
+    const target =
+      maxDur > 0 ? Math.min(maxDur - 0.5, seg.endSecs) : seg.endSecs;
+    commitSeekTarget(Math.max(0, target));
+    const segKey = `${seg.skipType}:${Math.round(seg.startSecs)}:${Math.round(seg.endSecs)}`;
+    setDismissedSkipKeys((prev) => {
+      const next = new Set(prev);
+      next.add(segKey);
+      return next;
+    });
+  }, [commitSeekTarget]);
+
+  const handleSkipActiveSegmentRef = useRef(handleSkipActiveSegment);
+  handleSkipActiveSegmentRef.current = handleSkipActiveSegment;
+
+  // Auto-play countdown when the Next Episode overlay card is visible
+  useEffect(() => {
+    if (!showNextEpisodeOverlay || !settings.autoPlayNext || !playing || nextEpBusy) {
+      setNextEpCountdown(null);
+      return;
+    }
+    setNextEpCountdown(10);
+    const id = window.setInterval(() => {
+      setNextEpCountdown((prev) => {
+        if (prev == null) return null;
+        if (prev <= 1) {
+          window.clearInterval(id);
+          void handleNextEpisodeRef.current();
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [showNextEpisodeOverlay, settings.autoPlayNext, playing, nextEpBusy]);
 
   const handleNextEpisode = useCallback(async () => {
     if (!session.episodes || session.currentEpisodeIndex == null) return;
@@ -2246,6 +2514,23 @@ export function VideoPlayer({
             className="h-full rounded-full bg-white/35 transition-[width] duration-200"
             style={{ width: `${bufferedPct}%` }}
           />
+          {!compact &&
+            effectiveDuration > 0 &&
+            skipSegments.map((seg) => {
+              const leftPct = Math.min(100, Math.max(0, (seg.startSecs / effectiveDuration) * 100));
+              const widthPct = Math.min(
+                100 - leftPct,
+                Math.max(0.6, ((seg.endSecs - seg.startSecs) / effectiveDuration) * 100),
+              );
+              return (
+                <div
+                  key={`marker-${seg.skipType}-${Math.round(seg.startSecs)}`}
+                  title={`${seg.label} (${formatDuration(seg.startSecs)}–${formatDuration(seg.endSecs)})`}
+                  className="absolute inset-y-0 bg-amber-300/60"
+                  style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                />
+              );
+            })}
         </div>
         <div
           className={`pointer-events-none absolute left-0 rounded-full bg-[#F5B82E] ${
@@ -2421,22 +2706,27 @@ export function VideoPlayer({
               }
             }
 
-            // Skip React state updates while HUD is hidden & no captions need ticking (reduces 4K frame drops)
+            // Skip React state updates while HUD is hidden unless skip overlays / next-ep need ticking
+            const needsOverlayTick =
+              skipSegmentsRef.current.length > 0 || hasNextEpisodeRef.current;
             if (
               !hudVisibleRef.current &&
               playingRef.current &&
-              activeDrawerRef.current === null
+              activeDrawerRef.current === null &&
+              !needsOverlayTick
             ) {
               return;
             }
 
             const now = performance.now();
+            const minTickMs =
+              !hudVisibleRef.current && needsOverlayTick ? 500 : TIME_UPDATE_THROTTLE_MS;
             const effectiveDur =
               Number.isFinite(video.duration) && video.duration > 0
                 ? video.duration
                 : probedMedia?.durationSecs ?? 0;
             const isAtEnd = effectiveDur > 0 && t >= effectiveDur - 0.1;
-            if (now - lastTimeUpdateRef.current >= TIME_UPDATE_THROTTLE_MS || isAtEnd) {
+            if (now - lastTimeUpdateRef.current >= minTickMs || isAtEnd) {
               lastTimeUpdateRef.current = now;
               setCurrentTime(t);
               syncBuffered(video);
@@ -2844,6 +3134,101 @@ export function VideoPlayer({
           </button>
         </div>
       </div>
+
+      {/* Floating Skip Opening / Recap / Credits Overlay */}
+      {showSkipOverlay && activeSkipSegment && (
+        <div
+          className={`fixed right-6 z-30 flex items-center gap-1.5 rounded-full border border-white/20 bg-black/85 p-1.5 pl-4 text-white shadow-2xl backdrop-blur-md transition-all duration-300 ${
+            showHud ? 'bottom-28' : 'bottom-8'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={handleSkipActiveSegment}
+            className="inline-flex items-center gap-2 pr-1 text-xs font-semibold tracking-wide text-white transition-colors hover:text-[var(--accent-brand)]"
+          >
+            <FastForward className="h-4 w-4 text-[var(--accent-brand)]" />
+            <span>{activeSkipSegment.label}</span>
+            <span className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white/80">
+              S
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const segKey = `${activeSkipSegment.skipType}:${Math.round(activeSkipSegment.startSecs)}:${Math.round(activeSkipSegment.endSecs)}`;
+              setDismissedSkipKeys((prev) => {
+                const next = new Set(prev);
+                next.add(segKey);
+                return next;
+              });
+            }}
+            aria-label={`Dismiss ${activeSkipSegment.label}`}
+            className="flex h-6 w-6 items-center justify-center rounded-full text-white/60 transition-colors hover:bg-white/15 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Auto Next Episode Ending Overlay Card */}
+      {showNextEpisodeOverlay && (() => {
+        const nextIdx = (session.currentEpisodeIndex ?? 0) + 1;
+        const nextEp = session.episodes?.[nextIdx];
+        const nextLabel = nextEp
+          ? `${nextEp.season != null && nextEp.episode != null ? `S${nextEp.season} E${nextEp.episode} · ` : ''}${nextEp.name || `Episode ${nextIdx + 1}`}`
+          : 'Next Episode';
+        return (
+          <div
+            className={`fixed right-6 z-30 w-72 rounded-2xl border border-white/15 bg-[#11151D]/92 p-3.5 text-white shadow-2xl backdrop-blur-md transition-all duration-300 ${
+              showHud ? 'bottom-28' : 'bottom-8'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--accent-brand)]">
+                  {nextEpCountdown != null
+                    ? `Next Episode in ${nextEpCountdown}s`
+                    : 'Up Next'}
+                </p>
+                <p className="mt-0.5 truncate text-xs font-semibold text-white">
+                  {nextLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNextEpDismissed(true)}
+                aria-label="Watch credits"
+                className="rounded-lg p-1 text-white/50 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="mt-3 flex items-center gap-2">
+              <button
+                type="button"
+                disabled={nextEpBusy}
+                onClick={() => void handleNextEpisode()}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent-brand)] px-3 py-2 text-xs font-bold text-[#14171C] transition-colors hover:bg-[var(--accent-brand-hover)] disabled:opacity-60"
+              >
+                {nextEpBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <SkipForward className="h-3.5 w-3.5" />
+                )}
+                <span>Next Episode</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setNextEpDismissed(true)}
+                className="rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs font-medium text-white/85 transition-colors hover:bg-white/20"
+              >
+                Watch Credits
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Bottom HUD */}
       <div

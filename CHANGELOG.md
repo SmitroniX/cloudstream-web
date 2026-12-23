@@ -2,6 +2,14 @@
 
 All notable changes to **CloudStream Desktop** are documented in this file.
 
+## [Unreleased]
+
+### Skip Opening / Skip Recap / Skip Credits & Auto Next Episode Overlays
+- **Multi-Source Skip Timestamp Detection (`src-tauri/src/metadata.rs`, `src-tauri/src/native_player.rs`):** Added `get_skip_segments` combining embedded MKV/MP4 video chapters (`libmpv` `chapter-list`), **AniSkip** (`api.aniskip.com` with **AniList GraphQL** MAL ID lookup for anime), and **IntroDB** (`api.introdb.app` with Cinemeta IMDb ID fallback for TV series and movies) with in-memory TTL caching and fail-soft timeouts.
+- **Floating Player Skip Pill & Timeline Markers (`src/components/VideoPlayer.tsx`):** Automatically displays a non-intrusive bottom-right **Skip Opening / Skip Intro / Skip Recap / Skip Credits** overlay button during detected segments (also triggered by pressing `S`), highlights segment ranges on the seek bar, and keeps time tracking active smoothly even while the HUD is hidden.
+- **Auto "Next Episode" Ending Overlay Card (`src/components/VideoPlayer.tsx`):** Shows an **Up Next** card automatically during detected ending/credits segments or in the final 35s of an episode, with a 10s auto-play countdown (when **Auto-Play Next** is enabled), instant **Next Episode** button, and **Watch Credits** dismiss button.
+- **Session Metadata Propagation:** Threaded `tvType` and `externalIds` through `ResumeTarget`, `PlaybackSession`, `StreamExtractorModal`, `DetailsPage`, `HomePage`, and `App.tsx` so `.cs3` provider IMDb/MAL IDs resolve instantly.
+
 ## [0.2.9] - 2026-12-23
 
 ### Seamless Shimmer Loading, Instant Startup Speedups & Guided First-Run Plugin Installer

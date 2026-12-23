@@ -576,6 +576,20 @@ export interface NativePlayerTrack {
   external: boolean;
 }
 
+export interface SkipSegment {
+  skipType: 'opening' | 'recap' | 'ending' | 'preview' | string;
+  label: string;
+  startSecs: number;
+  endSecs: number;
+  source: string;
+}
+
+export interface NativePlayerChapter {
+  title: string;
+  time: number;
+  endTime?: number | null;
+}
+
 export interface NativePlayerState {
   active: boolean;
   videoReady: boolean;
@@ -592,6 +606,7 @@ export interface NativePlayerState {
   audioTracks: NativePlayerTrack[];
   subtitleTracks: NativePlayerTrack[];
   videoTracks: NativePlayerTrack[];
+  chapters?: NativePlayerChapter[];
   selectedAid?: number | null;
   selectedSid?: number | null;
   selectedVid?: number | null;

@@ -151,6 +151,8 @@ function AppShell() {
           episodes={resumeTarget.episodes}
           currentEpisodeIndex={resumeTarget.currentEpisodeIndex}
           startSecs={resumeTarget.startSecs}
+          tvType={resumeTarget.tvType}
+          externalIds={resumeTarget.externalIds}
           onClose={closeResumeModal}
         />
       )}

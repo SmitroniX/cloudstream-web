@@ -760,6 +760,33 @@ pub async fn get_actor_bio(
     metadata::get_actor_bio_cached(&client, &state.metadata_cache, &name).await
 }
 
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn get_skip_segments(
+    state: State<'_, AppState>,
+    title: String,
+    tv_type: Option<String>,
+    season: Option<i32>,
+    episode: Option<i32>,
+    duration_secs: Option<f64>,
+    imdb_id: Option<String>,
+    mal_id: Option<i64>,
+) -> Result<Vec<cs_core::models::SkipSegment>, String> {
+    let client = state.http_client();
+    Ok(metadata::get_skip_segments_cached(
+        &client,
+        &state.metadata_cache,
+        &title,
+        tv_type.as_deref(),
+        season,
+        episode,
+        duration_secs,
+        imdb_id.as_deref(),
+        mal_id,
+    )
+    .await)
+}
+
 #[tauri::command]
 pub async fn list_library(state: State<'_, AppState>) -> Result<Vec<LibraryItem>, String> {
     state.db.list_library().map_err(err_str)

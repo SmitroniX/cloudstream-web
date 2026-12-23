@@ -41,6 +41,8 @@ interface StreamExtractorModalProps {
   currentEpisodeIndex?: number;
   startSecs?: number;
   autoPlayIfBuiltin?: boolean;
+  tvType?: string | null;
+  externalIds?: Record<string, string> | null;
   onClose: () => void;
 }
 
@@ -57,6 +59,8 @@ export function StreamExtractorModal({
   currentEpisodeIndex,
   startSecs = 0,
   autoPlayIfBuiltin = true,
+  tvType,
+  externalIds,
   onClose,
 }: StreamExtractorModalProps) {
   const {
@@ -351,6 +355,8 @@ export function StreamExtractorModal({
       currentEpisodeIndex,
       extractionStreamId: stillExtracting ? activeExt!.streamId : null,
       extractingMore: stillExtracting,
+      tvType: tvType ?? null,
+      externalIds: externalIds ?? null,
     });
   };
 

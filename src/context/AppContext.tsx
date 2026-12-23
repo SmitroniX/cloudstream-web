@@ -48,6 +48,8 @@ export interface ResumeTarget {
   episodes?: Episode[];
   currentEpisodeIndex?: number;
   startSecs: number;
+  tvType?: string | null;
+  externalIds?: Record<string, string> | null;
 }
 
 export interface PlaybackSession {
@@ -67,6 +69,8 @@ export interface PlaybackSession {
   currentEpisodeIndex?: number;
   extractionStreamId?: string | null;
   extractingMore?: boolean;
+  tvType?: string | null;
+  externalIds?: Record<string, string> | null;
 }
 
 export interface ToastMessage {

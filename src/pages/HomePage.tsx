@@ -673,6 +673,8 @@ export function HomePage() {
           episodes: details.movieData ? undefined : details.episodes,
           currentEpisodeIndex: details.movieData ? undefined : 0,
           startSecs: 0,
+          tvType: details.tvType,
+          externalIds: details.externalIds,
         });
       } else {
         openMediaDetails(item.apiName, item.url, item);

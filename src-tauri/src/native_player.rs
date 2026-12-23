@@ -401,6 +401,15 @@ pub struct NativePlayerTrack {
     pub external: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePlayerChapter {
+    pub title: String,
+    pub time: f64,
+    #[serde(default)]
+    pub end_time: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativePlayerState {
@@ -418,6 +427,8 @@ pub struct NativePlayerState {
     pub audio_tracks: Vec<NativePlayerTrack>,
     pub subtitle_tracks: Vec<NativePlayerTrack>,
     pub video_tracks: Vec<NativePlayerTrack>,
+    #[serde(default)]
+    pub chapters: Vec<NativePlayerChapter>,
     pub selected_aid: Option<i64>,
     pub selected_sid: Option<i64>,
     pub selected_vid: Option<i64>,
@@ -942,7 +953,9 @@ struct TrackCache {
     audio_tracks: Vec<NativePlayerTrack>,
     subtitle_tracks: Vec<NativePlayerTrack>,
     video_tracks: Vec<NativePlayerTrack>,
+    chapters: Vec<NativePlayerChapter>,
     last_track_count: Option<i64>,
+    last_chapter_count: Option<i64>,
     last_aid: Option<String>,
     last_sid: Option<String>,
     last_vid: Option<String>,
@@ -1126,6 +1139,7 @@ fn collect_player_state(
         .unwrap_or(false);
 
     let track_count = api.get_property_i64(handle, "track-list/count");
+    let chapter_count = api.get_property_i64(handle, "chapter-list/count");
     let raw_aid = api.get_property_string(handle, "aid");
     let raw_sid = api.get_property_string(handle, "sid");
     let raw_vid = api.get_property_string(handle, "vid");
@@ -1154,6 +1168,19 @@ fn collect_player_state(
         *tracks_dirty = false;
     }
 
+    if chapter_count != track_cache.last_chapter_count
+        || (track_cache.chapters.is_empty() && chapter_count.unwrap_or(0) > 0)
+    {
+        let chapter_list_json = api
+            .get_property_string(handle, "chapter-list")
+            .unwrap_or_default();
+        track_cache.chapters = parse_chapter_list_json(
+            &chapter_list_json,
+            (duration > 0.0).then_some(duration),
+        );
+        track_cache.last_chapter_count = chapter_count;
+    }
+
     let selected_aid = parse_selected_track_id(raw_aid.as_deref(), &track_cache.audio_tracks);
     let selected_sid = parse_selected_track_id(raw_sid.as_deref(), &track_cache.subtitle_tracks);
     let selected_vid = parse_selected_track_id(raw_vid.as_deref(), &track_cache.video_tracks);
@@ -1174,6 +1201,7 @@ fn collect_player_state(
         audio_tracks: track_cache.audio_tracks.clone(),
         subtitle_tracks: track_cache.subtitle_tracks.clone(),
         video_tracks: track_cache.video_tracks.clone(),
+        chapters: track_cache.chapters.clone(),
         selected_aid,
         selected_sid,
         selected_vid,
@@ -1209,6 +1237,57 @@ pub struct ParsedTrackLists {
     pub audio: Vec<NativePlayerTrack>,
     pub subtitle: Vec<NativePlayerTrack>,
     pub video: Vec<NativePlayerTrack>,
+}
+
+/// Parses libmpv's `chapter-list` JSON array and infers each chapter's `end_time`.
+pub fn parse_chapter_list_json(json: &str, duration_secs: Option<f64>) -> Vec<NativePlayerChapter> {
+    let trimmed = json.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(trimmed) else {
+        return Vec::new();
+    };
+    let mut parsed: Vec<(String, f64)> = items
+        .into_iter()
+        .filter_map(|item| {
+            let time = item.get("time")?.as_f64()?;
+            if !time.is_finite() || time < 0.0 {
+                return None;
+            }
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Chapter")
+                .to_string();
+            Some((title, time))
+        })
+        .collect();
+
+    parsed.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let end_times: Vec<Option<f64>> = (0..parsed.len())
+        .map(|i| {
+            if i + 1 < parsed.len() {
+                let next_t = parsed[i + 1].1;
+                (next_t > parsed[i].1).then_some(next_t)
+            } else {
+                duration_secs.filter(|d| d.is_finite() && *d > parsed[i].1)
+            }
+        })
+        .collect();
+
+    parsed
+        .into_iter()
+        .zip(end_times)
+        .map(|((title, time), end_time)| NativePlayerChapter {
+            title,
+            time,
+            end_time,
+        })
+        .collect()
 }
 
 /// Parses libmpv's `track-list` JSON string into `(audio, subtitle, video)` track lists.
@@ -1601,5 +1680,23 @@ mod tests {
             hex_with_opacity_to_mpv_argb("#112233", 0.0).as_deref(),
             Some("#00112233")
         );
+    }
+
+    #[test]
+    fn parses_chapter_list_json_with_end_times() {
+        let json = r#"[
+            {"title":"Opening","time":85.0},
+            {"title":"Prologue","time":0.0},
+            {"title":"Episode","time":175.5}
+        ]"#;
+        let chapters = parse_chapter_list_json(json, Some(1420.0));
+        assert_eq!(chapters.len(), 3);
+        assert_eq!(chapters[0].title, "Prologue");
+        assert_eq!(chapters[0].time, 0.0);
+        assert_eq!(chapters[0].end_time, Some(85.0));
+        assert_eq!(chapters[1].title, "Opening");
+        assert_eq!(chapters[1].end_time, Some(175.5));
+        assert_eq!(chapters[2].title, "Episode");
+        assert_eq!(chapters[2].end_time, Some(1420.0));
     }
 }

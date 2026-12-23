@@ -130,6 +130,7 @@ fn main() {
             commands::start_window_drag,
             commands::enrich_media_metadata,
             commands::get_actor_bio,
+            commands::get_skip_segments,
             commands::list_library,
             commands::upsert_library_item,
             commands::remove_library_item,

@@ -1525,6 +1525,8 @@ export function DetailsPage({ apiName, url }: DetailsPageProps) {
           currentEpisodeIndex={extractorTarget.currentEpisodeIndex}
           startSecs={extractorTarget.startSecs}
           autoPlayIfBuiltin={extractorTarget.autoPlayIfBuiltin}
+          tvType={details.tvType}
+          externalIds={details.externalIds}
           onClose={() => setExtractorTarget(null)}
         />
       )}

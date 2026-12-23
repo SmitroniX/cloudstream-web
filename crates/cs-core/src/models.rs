@@ -805,3 +805,13 @@ pub struct ActorBioResult {
     #[serde(default)]
     pub page_url: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkipSegment {
+    pub skip_type: String,
+    pub label: String,
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub source: String,
+}
