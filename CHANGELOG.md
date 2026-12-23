@@ -2,9 +2,9 @@
 
 All notable changes to **CloudStream Desktop** are documented in this file.
 
-## [Unreleased]
+## [0.2.9] - 2026-12-23
 
-### Shimmer Card Loading & Cleaner Startup Experience
+### Seamless Shimmer Loading, Instant Startup Speedups & Guided First-Run Plugin Installer
 - **Shimmer Card Skeletons on Home & Startup (`src/pages/HomePage.tsx`, `src/index.css`):** Replaced the startup **"Starting CloudStream"** loading card and the **"Loading home feed from ..."** spinner screen with theme-aware shimmering skeleton cards matching the active layout (**Editorial Bento**, **Floating Dock**, **Top-Nav**, and **Classic Cinema**), category pills, and poster grid.
 - **No Auto-Open Startup Popup for Existing Users & Guided First-Run Plugin Installer (`src/components/OnboardingGuideModal.tsx`):** Returning users (or users who already have at least 1 plugin installed) never see the startup modal. On a true first launch with 0 plugins, Step 3 now renders a direct, categorized plugin browser (**All**, **Movies**, **TV Series**, **Anime**, **Asian Drama**, **Cartoons**, **Live / Others**) with repository tabs, live search, and one-click **Install** directly inside the popup — requiring at least 1 installed plugin before **Start Watching** unlocks (with a **Continue Offline** fallback if network loading fails).
 - **Instant Startup & Home Feed Speedups:**
