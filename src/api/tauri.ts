@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import {
   DEFAULT_APP_SETTINGS,
   type ActorBioResult,
@@ -31,8 +32,17 @@ import {
   type WatchTogetherHostInfo,
 } from '../types/cloudstream';
 
+export interface AuthStatus {
+  authRequired: boolean;
+  authenticated: boolean;
+}
+
 export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function isWebEnv(): boolean {
+  return typeof window !== 'undefined' && !isTauriEnv();
 }
 
 /**
@@ -60,32 +70,150 @@ export function normalizeRepoUrl(input: string): string {
 }
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (!isTauriEnv()) {
-    throw new Error(`Tauri runtime unavailable in browser preview (command: ${cmd})`);
+  if (isTauriEnv()) {
+    return invoke<T>(cmd, args);
   }
-  return invoke<T>(cmd, args);
+
+  const res = await fetch(`/api/rpc/${encodeURIComponent(cmd)}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(args ?? {}),
+  });
+
+  if (res.status === 401) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('cs-auth-required'));
+    }
+    throw new Error('Authentication required');
+  }
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      parsed && typeof parsed === 'object' && 'error' in parsed
+        ? String((parsed as { error?: unknown }).error ?? `HTTP ${res.status}`)
+        : typeof parsed === 'string' && parsed
+        ? parsed
+        : `Request failed (HTTP ${res.status})`;
+    throw new Error(errMsg);
+  }
+
+  return parsed as T;
+}
+
+// Web Auth API
+export async function getAuthStatus(): Promise<AuthStatus> {
+  if (isTauriEnv()) {
+    return { authRequired: false, authenticated: true };
+  }
+  const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
+  if (!res.ok) {
+    return { authRequired: false, authenticated: true };
+  }
+  return (await res.json()) as AuthStatus;
+}
+
+export async function loginWithPassword(password: string): Promise<AuthStatus> {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  const data = (await res.json().catch(() => ({}))) as AuthStatus & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Invalid password');
+  }
+  return data;
+}
+
+export async function logoutWebSession(): Promise<void> {
+  if (isTauriEnv()) return;
+  await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(
+    () => {},
+  );
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('cs-auth-required'));
+  }
+}
+
+// Unified event subscription (Tauri IPC events on desktop, SSE `/api/events` on web)
+type EventCallback<T> = (event: { payload: T }) => void;
+const sseListeners = new Map<string, Set<EventCallback<unknown>>>();
+let sharedEventSource: EventSource | null = null;
+
+function ensureEventSource(): void {
+  if (typeof window === 'undefined' || sharedEventSource) return;
+  const es = new EventSource('/api/events', { withCredentials: true });
+  es.onmessage = (msg) => {
+    try {
+      const parsed = JSON.parse(msg.data) as { event?: string; payload?: unknown };
+      if (!parsed || typeof parsed.event !== 'string') return;
+      const handlers = sseListeners.get(parsed.event);
+      if (!handlers || handlers.size === 0) return;
+      for (const fn of Array.from(handlers)) {
+        try {
+          fn({ payload: parsed.payload });
+        } catch {
+          // ignore listener errors
+        }
+      }
+    } catch {
+      // ignore malformed SSE frames
+    }
+  };
+  sharedEventSource = es;
+}
+
+export function resetWebEventStream(): void {
+  if (sharedEventSource) {
+    sharedEventSource.close();
+    sharedEventSource = null;
+  }
+}
+
+export async function listenBackendEvent<T>(
+  eventName: string,
+  handler: EventCallback<T>,
+): Promise<() => void> {
+  if (isTauriEnv()) {
+    return listen<T>(eventName, handler);
+  }
+  ensureEventSource();
+  let set = sseListeners.get(eventName);
+  if (!set) {
+    set = new Set();
+    sseListeners.set(eventName, set);
+  }
+  const wrapped = handler as EventCallback<unknown>;
+  set.add(wrapped);
+  return () => {
+    const current = sseListeners.get(eventName);
+    if (current) {
+      current.delete(wrapped);
+      if (current.size === 0) {
+        sseListeners.delete(eventName);
+      }
+    }
+  };
 }
 
 // Runtime commands
 export async function getRuntimeBootState(): Promise<RuntimeBootState> {
-  if (!isTauriEnv()) {
-    return { phase: 'ready', message: 'Ready', percent: 100 };
-  }
   return call<RuntimeBootState>('get_runtime_boot_state');
 }
 
 export async function getRuntimeStatus(): Promise<RuntimeStatus> {
-  if (!isTauriEnv()) {
-    return {
-      running: false,
-      javaPath: null,
-      javaVersion: null,
-      jarPath: null,
-      loadedPlugins: 0,
-      providerCount: 0,
-      lastError: 'Browser preview mode — launch via Tauri for JVM .cs3 runtime.',
-    };
-  }
   return call<RuntimeStatus>('get_runtime_status');
 }
 
@@ -94,13 +222,11 @@ export async function restartRuntime(): Promise<RuntimeStatus> {
 }
 
 export async function getRuntimeLogs(): Promise<string[]> {
-  if (!isTauriEnv()) return [];
   return call<string[]>('get_runtime_logs');
 }
 
 // Repository & Plugin commands
 export async function listRepos(): Promise<RepositoryConfig[]> {
-  if (!isTauriEnv()) return [];
   return call<RepositoryConfig[]>('list_repos');
 }
 
@@ -123,23 +249,10 @@ export async function previewRepo(url: string): Promise<RepoPreview> {
 }
 
 export async function fetchSuggestedRepos(): Promise<SuggestedRepo[]> {
-  if (!isTauriEnv()) {
-    return [
-      {
-        name: 'raghav repo',
-        url: 'cloudstreamrepo://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json',
-        rawUrl: 'https://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json',
-        description: 'Default pre-seeded community repository',
-        language: 'en',
-        iconUrl: null,
-      },
-    ];
-  }
   return call<SuggestedRepo[]>('fetch_suggested_repos');
 }
 
 export async function listInstalledPlugins(): Promise<InstalledPlugin[]> {
-  if (!isTauriEnv()) return [];
   return call<InstalledPlugin[]>('list_installed_plugins');
 }
 
@@ -149,6 +262,24 @@ export async function installPlugin(plugin: SitePlugin): Promise<InstalledPlugin
 
 export async function importLocalCs3(filePath: string): Promise<InstalledPlugin> {
   return call<InstalledPlugin>('import_local_cs3', { filePath });
+}
+
+export async function uploadLocalCs3File(file: File): Promise<InstalledPlugin> {
+  const bytes = await file.arrayBuffer();
+  const res = await fetch('/api/upload/cs3', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-Filename': file.name,
+    },
+    body: bytes,
+  });
+  const data = (await res.json().catch(() => ({}))) as InstalledPlugin & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Upload failed (HTTP ${res.status})`);
+  }
+  return data;
 }
 
 export async function togglePlugin(
@@ -163,14 +294,10 @@ export async function uninstallPlugin(internalName: string): Promise<void> {
 }
 
 export async function checkPluginUpdates(): Promise<SitePlugin[]> {
-  if (!isTauriEnv()) return [];
   return call<SitePlugin[]>('check_plugin_updates');
 }
 
 export async function getPluginSettings(pluginId: string): Promise<PluginSettings> {
-  if (!isTauriEnv()) {
-    return { pluginId, hasCustomSettings: false, providers: [], entries: [] };
-  }
   return call<PluginSettings>('get_plugin_settings', { pluginId });
 }
 
@@ -188,12 +315,10 @@ export async function savePluginSettings(
 
 // Provider content commands
 export async function listProviders(): Promise<ProviderInfo[]> {
-  if (!isTauriEnv()) return [];
   return call<ProviderInfo[]>('list_providers');
 }
 
 export async function refreshProviders(): Promise<ProviderInfo[]> {
-  if (!isTauriEnv()) return [];
   return call<ProviderInfo[]>('refresh_providers');
 }
 
@@ -240,14 +365,13 @@ export async function getStreamLinks(
   });
 }
 
-// Local proxy & streaming commands
+// Proxy & streaming commands
 export async function createStreamSession(
   url: string,
   referer?: string | null,
   headers?: Record<string, string> | null,
   linkType?: string | null,
 ): Promise<string> {
-  if (!isTauriEnv()) return url;
   return call<string>('create_stream_session', {
     url,
     referer: referer ?? null,
@@ -262,7 +386,6 @@ export async function getCastStreamUrl(
   headers?: Record<string, string> | null,
   linkType?: string | null,
 ): Promise<string> {
-  if (!isTauriEnv()) return url;
   return call<string>('get_cast_stream_url', {
     url,
     referer: referer ?? null,
@@ -274,9 +397,6 @@ export async function getCastStreamUrl(
 export async function startWatchTogetherHost(
   roomCode?: string | null,
 ): Promise<WatchTogetherHostInfo> {
-  if (!isTauriEnv()) {
-    throw new Error('LAN Watch Together hosting requires the desktop app runtime.');
-  }
   return call<WatchTogetherHostInfo>('start_watch_together_host', {
     roomCode: roomCode ?? null,
   });
@@ -287,13 +407,6 @@ export async function probeStreamTracks(
   referer?: string | null,
   headers?: Record<string, string> | null,
 ): Promise<StreamMediaInfo> {
-  if (!isTauriEnv()) {
-    return {
-      ffmpegAvailable: false,
-      audioTracks: [],
-      needsAudioTranscode: false,
-    };
-  }
   return call<StreamMediaInfo>('probe_stream_tracks', {
     url,
     referer: referer ?? null,
@@ -305,17 +418,16 @@ export async function createSubtitleUrl(
   url: string,
   headers?: Record<string, string> | null,
 ): Promise<string> {
-  if (!isTauriEnv()) return url;
   return call<string>('create_subtitle_url', {
     url,
     headers: headers ?? null,
   });
 }
 
-// Native libmpv 4K player commands
+// Native libmpv 4K player commands (desktop only)
 export async function nativePlayerAvailable(): Promise<NativePlayerAvailability> {
   if (!isTauriEnv()) {
-    return { available: false, path: null, backend: 'libmpv' };
+    return { available: false, path: null, backend: 'web-hls' };
   }
   return call<NativePlayerAvailability>('native_player_available');
 }
@@ -323,6 +435,7 @@ export async function nativePlayerAvailable(): Promise<NativePlayerAvailability>
 export async function nativePlayerOpen(
   req: NativePlayerOpenRequest,
 ): Promise<void> {
+  if (!isTauriEnv()) return;
   return call<void>('native_player_open', { req });
 }
 
@@ -330,6 +443,7 @@ export async function nativePlayerCommand(
   action: string,
   value?: unknown,
 ): Promise<void> {
+  if (!isTauriEnv()) return;
   return call<void>('native_player_command', {
     action,
     value: value === undefined ? null : value,
@@ -352,7 +466,7 @@ export async function isWindowFullscreen(): Promise<boolean> {
 }
 
 export async function setWindowPopupMode(enabled: boolean): Promise<boolean> {
-  if (!isTauriEnv()) return enabled;
+  if (!isTauriEnv()) return false;
   return call<boolean>('set_window_popup_mode', { enabled });
 }
 
@@ -368,9 +482,6 @@ export async function enrichMediaMetadata(params: {
   existingActors?: string[];
   imdbId?: string;
 }): Promise<EnrichedMediaMetadata> {
-  if (!isTauriEnv()) {
-    return { actors: [], genres: [] };
-  }
   return call<EnrichedMediaMetadata>('enrich_media_metadata', {
     title: params.title,
     year: params.year ?? null,
@@ -381,9 +492,6 @@ export async function enrichMediaMetadata(params: {
 }
 
 export async function getActorBio(name: string): Promise<ActorBioResult> {
-  if (!isTauriEnv()) {
-    return { name };
-  }
   return call<ActorBioResult>('get_actor_bio', { name });
 }
 
@@ -396,7 +504,6 @@ export async function getSkipSegments(params: {
   imdbId?: string | null;
   malId?: number | null;
 }): Promise<SkipSegment[]> {
-  if (!isTauriEnv()) return [];
   return call<SkipSegment[]>('get_skip_segments', {
     title: params.title,
     tvType: params.tvType ?? null,
@@ -409,7 +516,7 @@ export async function getSkipSegments(params: {
 }
 
 const imageProxyCache = new Map<string, string>();
-let cachedProxyBaseUrl: string | null = null;
+let cachedProxyBaseUrl: string | null = isWebEnv() ? '/proxy' : null;
 let proxyBaseUrlPromise: Promise<string | null> | null = null;
 
 function encodeUrlB64(input: string): string {
@@ -435,7 +542,10 @@ function buildLocalImageProxyUrl(
 }
 
 export function primeProxyBaseUrl(): Promise<string | null> {
-  if (!isTauriEnv()) return Promise.resolve(null);
+  if (!isTauriEnv()) {
+    cachedProxyBaseUrl = '/proxy';
+    return Promise.resolve('/proxy');
+  }
   if (cachedProxyBaseUrl) return Promise.resolve(cachedProxyBaseUrl);
   if (!proxyBaseUrlPromise) {
     proxyBaseUrlPromise = call<string>('get_proxy_base_url')
@@ -464,8 +574,11 @@ export function proxyImageSync(
   referer?: string | null,
 ): string | null {
   if (!url) return null;
-  if (!isTauriEnv()) return url;
-  if (url.startsWith('data:') || url.startsWith('http://127.0.0.1:')) {
+  if (
+    url.startsWith('data:') ||
+    url.startsWith('http://127.0.0.1:') ||
+    url.startsWith('/proxy/')
+  ) {
     return url;
   }
   const cacheKey = `${url}::${referer ?? ''}`;
@@ -483,7 +596,6 @@ export async function createImageProxyUrl(
   url: string,
   referer?: string | null,
 ): Promise<string> {
-  if (!isTauriEnv()) return url;
   return call<string>('create_image_proxy_url', {
     url,
     referer: referer ?? null,
@@ -512,7 +624,7 @@ export async function proxyImage(
   }
 }
 
-// External player commands
+// External player commands (desktop only)
 export async function detectExternalPlayers(): Promise<DetectedPlayer[]> {
   if (!isTauriEnv()) return [];
   return call<DetectedPlayer[]>('detect_external_players');
@@ -528,6 +640,9 @@ export async function launchExternalPlayer(params: {
   startSecs?: number | null;
   progressContext?: WatchProgress | null;
 }): Promise<void> {
+  if (!isTauriEnv()) {
+    throw new Error('External desktop players are unavailable in web mode.');
+  }
   return call<void>('launch_external_player', {
     playerId: params.playerId,
     url: params.url,
@@ -542,7 +657,6 @@ export async function launchExternalPlayer(params: {
 
 // Library & Watch History commands
 export async function listLibrary(): Promise<LibraryItem[]> {
-  if (!isTauriEnv()) return [];
   return call<LibraryItem[]>('list_library');
 }
 
@@ -555,14 +669,12 @@ export async function removeLibraryItem(id: string): Promise<void> {
 }
 
 export async function listWatchHistory(): Promise<WatchProgress[]> {
-  if (!isTauriEnv()) return [];
   return call<WatchProgress[]>('list_watch_history');
 }
 
 export async function saveWatchProgress(
   progress: WatchProgress,
 ): Promise<WatchProgress> {
-  if (!isTauriEnv()) return progress;
   return call<WatchProgress>('save_watch_progress', { progress });
 }
 
@@ -572,7 +684,6 @@ export async function clearWatchHistory(): Promise<void> {
 
 // Downloads commands
 export async function listDownloads(): Promise<DownloadTask[]> {
-  if (!isTauriEnv()) return [];
   return call<DownloadTask[]>('list_downloads');
 }
 
@@ -601,38 +712,26 @@ export async function deleteDownload(id: string): Promise<void> {
 }
 
 export async function openDownloadsFolder(): Promise<void> {
+  if (!isTauriEnv()) return;
   return call<void>('open_downloads_folder');
 }
 
 // Settings, Storage, Backup & Protocol commands
 export async function getSettings(): Promise<AppSettings> {
-  if (!isTauriEnv()) return DEFAULT_APP_SETTINGS;
   const loaded = await call<Partial<AppSettings>>('get_settings');
   return { ...DEFAULT_APP_SETTINGS, ...loaded };
 }
 
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
-  if (!isTauriEnv()) return settings;
   const saved = await call<Partial<AppSettings>>('save_settings', { settings });
   return { ...DEFAULT_APP_SETTINGS, ...saved };
 }
 
 export async function getStorageStats(): Promise<StorageStats> {
-  if (!isTauriEnv()) {
-    return {
-      dbBytes: 0,
-      pluginsBytes: 0,
-      dexCacheBytes: 0,
-      downloadsBytes: 0,
-      dataDir: 'Browser preview',
-      downloadsDir: 'Browser preview',
-    };
-  }
   return call<StorageStats>('get_storage_stats');
 }
 
 export async function clearDexCache(): Promise<number> {
-  if (!isTauriEnv()) return 0;
   return call<number>('clear_dex_cache');
 }
 
@@ -640,11 +739,49 @@ export async function exportBackup(filePath: string): Promise<BackupBundle> {
   return call<BackupBundle>('export_backup', { filePath });
 }
 
+export async function exportBackupWeb(): Promise<BackupBundle> {
+  const res = await fetch('/api/backup/export', { credentials: 'same-origin' });
+  if (!res.ok) {
+    throw new Error(`Backup export failed (HTTP ${res.status})`);
+  }
+  const bundle = (await res.json()) as BackupBundle;
+  const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+    type: 'application/json',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `cloudstream-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return bundle;
+}
+
 export async function importBackup(filePath: string): Promise<BackupBundle> {
   return call<BackupBundle>('import_backup', { filePath });
 }
 
+export async function importBackupWeb(file: File): Promise<BackupBundle> {
+  const text = await file.text();
+  const res = await fetch('/api/backup/import', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: text,
+  });
+  const data = (await res.json().catch(() => ({}))) as BackupBundle & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Backup import failed (HTTP ${res.status})`);
+  }
+  return data;
+}
+
 export async function registerProtocolHandler(): Promise<string> {
+  if (!isTauriEnv()) {
+    return 'OS deep-link registration is only needed in the desktop app.';
+  }
   return call<string>('register_protocol_handler');
 }
 
@@ -655,7 +792,6 @@ export async function takePendingDeepLink(): Promise<string | null> {
 
 // App auto-updater commands
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriEnv()) return '0.2.4';
   return call<string>('get_app_version');
 }
 
@@ -667,6 +803,9 @@ export async function downloadAndInstallUpdate(
   downloadUrl: string,
   assetName: string,
 ): Promise<string> {
+  if (!isTauriEnv()) {
+    throw new Error('Auto-updater is only available in the desktop app.');
+  }
   return call<string>('download_and_install_update', {
     downloadUrl,
     assetName,

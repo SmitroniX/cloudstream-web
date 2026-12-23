@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import {
   AlertTriangle,
   ArrowRight,
@@ -355,11 +354,10 @@ export function HomePage() {
 
   // Listen to progressive home section notifications emitted by cs3-runtime as each section finishes
   useEffect(() => {
-    if (!api.isTauriEnv()) return;
     let disposed = false;
     let unlistenFn: (() => void) | null = null;
 
-    listen<HomeSectionFoundPayload>('home-section-found', (event) => {
+    api.listenBackendEvent<HomeSectionFoundPayload>('home-section-found', (event) => {
       if (disposed) return;
       const payload = event.payload;
       if (

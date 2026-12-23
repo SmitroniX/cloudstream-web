@@ -22,7 +22,7 @@ use bytes::Bytes;
 use dashmap::DashMap;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 use tokio::sync::{oneshot, Mutex as AsyncMutex, OnceCell};
@@ -116,6 +116,9 @@ struct ProxyState {
     doh_provider: Arc<RwLock<DohProvider>>,
     perf_mode: Arc<RwLock<StreamPerformanceMode>>,
     base_url: String,
+    internal_base_url: String,
+    internal_query_suffix: String,
+    block_private_ips: bool,
     streams: Arc<DashMap<String, StreamSession>>,
     subtitles: Arc<DashMap<String, SubtitleSession>>,
     watch_together: Arc<WatchTogetherHub>,
@@ -202,12 +205,16 @@ impl ProxyServer {
             http_proxy_url.as_deref(),
             allow_insecure_ssl,
             doh,
+            false,
         )?;
 
         let state = ProxyState {
             client: Arc::new(RwLock::new(client)),
             doh_provider: Arc::new(RwLock::new(doh)),
             perf_mode: Arc::new(RwLock::new(perf_mode)),
+            internal_base_url: base_url.clone(),
+            internal_query_suffix: String::new(),
+            block_private_ips: false,
             base_url,
             streams: Arc::new(DashMap::new()),
             subtitles: Arc::new(DashMap::new()),
@@ -235,6 +242,84 @@ impl ProxyServer {
         })
     }
 
+    /// Create an embedded proxy router mounted on an existing Axum server (e.g. `cs-web` under `/proxy`)
+    /// without binding a separate TCP listener.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_embedded(
+        base_url: String,
+        internal_base_url: String,
+        internal_query_suffix: String,
+        custom_user_agent: Option<String>,
+        http_proxy_url: Option<String>,
+        allow_insecure_ssl: bool,
+        dns_provider: Option<String>,
+        stream_performance_mode: Option<String>,
+        block_private_ips: bool,
+    ) -> Result<(Self, Router)> {
+        let doh = dns_provider
+            .as_deref()
+            .map(DohProvider::from_str_lossy)
+            .unwrap_or(DohProvider::System);
+        let perf_mode = stream_performance_mode
+            .as_deref()
+            .map(StreamPerformanceMode::from_str_lossy)
+            .unwrap_or(StreamPerformanceMode::Auto);
+
+        let client = build_proxy_client(
+            custom_user_agent.as_deref(),
+            http_proxy_url.as_deref(),
+            allow_insecure_ssl,
+            doh,
+            block_private_ips,
+        )?;
+
+        let state = ProxyState {
+            client: Arc::new(RwLock::new(client)),
+            doh_provider: Arc::new(RwLock::new(doh)),
+            perf_mode: Arc::new(RwLock::new(perf_mode)),
+            base_url: base_url.trim_end_matches('/').to_string(),
+            internal_base_url: internal_base_url.trim_end_matches('/').to_string(),
+            internal_query_suffix,
+            block_private_ips,
+            streams: Arc::new(DashMap::new()),
+            subtitles: Arc::new(DashMap::new()),
+            watch_together: Arc::new(WatchTogetherHub::new()),
+        };
+
+        let router = build_proxy_router(state.clone());
+        Ok((
+            Self {
+                state,
+                shutdown_tx: None,
+                cast_port: Arc::new(AsyncMutex::new(None)),
+                cast_shutdown_tx: Arc::new(std::sync::Mutex::new(None)),
+            },
+            router,
+        ))
+    }
+
+    /// Returns Watch Together connection info routed through the embedded web server.
+    pub fn embedded_watch_together_info(
+        &self,
+        room_code: Option<String>,
+        ws_origin: &str,
+        port: u16,
+    ) -> WatchTogetherHostInfo {
+        let code = room_code
+            .as_deref()
+            .map(WatchTogetherHub::normalize_code)
+            .unwrap_or_else(generate_room_code);
+        let origin = ws_origin.trim_end_matches('/');
+        let path = format!("{}/ws/watch-together/{code}", self.state.base_url);
+        let ws_url = format!("{origin}{path}");
+        WatchTogetherHostInfo {
+            lan_ws_url: ws_url.clone(),
+            local_ws_url: ws_url,
+            room_code: code,
+            port,
+        }
+    }
+
     /// Hot-update the upstream HTTP client, DoH provider, and streaming acceleration mode.
     pub fn configure_network(
         &self,
@@ -258,6 +343,7 @@ impl ProxyServer {
             http_proxy_url.as_deref(),
             allow_insecure_ssl,
             doh,
+            self.state.block_private_ips,
         )?;
         {
             let mut guard = self
@@ -370,6 +456,9 @@ impl ProxyServer {
             doh_provider: Arc::clone(&self.state.doh_provider),
             perf_mode: Arc::clone(&self.state.perf_mode),
             base_url: format!("http://{lan_host}:{port}"),
+            internal_base_url: format!("http://127.0.0.1:{port}"),
+            internal_query_suffix: String::new(),
+            block_private_ips: self.state.block_private_ips,
             streams: Arc::clone(&self.state.streams),
             subtitles: Arc::clone(&self.state.subtitles),
             watch_together: Arc::clone(&self.state.watch_together),
@@ -542,6 +631,9 @@ async fn handle_playlist(
     let Some(session) = state.streams.get(&session_id).map(|s| s.clone()) else {
         return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
     };
+    if let Err(reason) = validate_upstream_url(&session.url, state.block_private_ips).await {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
 
     let target_url = match query.u {
         Some(ref encoded) => match decode_target_url(encoded) {
@@ -550,6 +642,9 @@ async fn handle_playlist(
         },
         None => session.url.clone(),
     };
+    if let Err(reason) = validate_upstream_url(&target_url, state.block_private_ips).await {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
 
     let req_headers = build_upstream_headers(&session.headers, session.referer.as_deref(), None);
     let client = state.http_client();
@@ -704,10 +799,16 @@ async fn handle_segment(
     let Some(session) = state.streams.get(&session_id).map(|s| s.clone()) else {
         return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
     };
+    if let Err(reason) = validate_upstream_url(&session.url, state.block_private_ips).await {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
 
     let Some(target_url) = query.u.as_deref().and_then(decode_target_url) else {
         return error_response(StatusCode::BAD_REQUEST, "Missing or invalid 'u' query param");
     };
+    if let Err(reason) = validate_upstream_url(&target_url, state.block_private_ips).await {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
 
     // Fast path for HLS segment cache hits on plain GET (no Range)
     if method == Method::GET && !incoming_headers.contains_key(RANGE) {
@@ -765,6 +866,9 @@ async fn handle_direct(
     let Some(session) = state.streams.get(&session_id).map(|s| s.clone()) else {
         return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
     };
+    if let Err(reason) = validate_upstream_url(&session.url, state.block_private_ips).await {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
 
     if method == Method::GET || method == Method::HEAD {
         let range_str = incoming_headers.get(RANGE).and_then(|v| v.to_str().ok());
@@ -795,6 +899,9 @@ async fn handle_tracks(
     let Some(session) = state.streams.get(&session_id).map(|s| s.clone()) else {
         return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
     };
+    if let Err(reason) = validate_upstream_url(&session.url, state.block_private_ips).await {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
 
     let info = session
         .probed_info
@@ -809,7 +916,10 @@ async fn handle_tracks(
             } else {
                 // Probe through local loopback Turbo proxy so ffprobe inherits DoH, proxy,
                 // custom headers, and multi-connection Range prefetching.
-                let local_direct = format!("{}/stream/{}/direct", state.base_url, session_id);
+                let local_direct = format!(
+                    "{}/stream/{}/direct{}",
+                    state.internal_base_url, session_id, state.internal_query_suffix
+                );
                 let empty_headers = HashMap::new();
                 probe_stream_media(&local_direct, None, &empty_headers).await
             }
@@ -835,6 +945,9 @@ async fn handle_remux(
     let Some(session) = state.streams.get(&session_id).map(|s| s.clone()) else {
         return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
     };
+    if let Err(reason) = validate_upstream_url(&session.url, state.block_private_ips).await {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
 
     let audio_idx = query.audio.unwrap_or(0);
     let start_secs = query.start.unwrap_or(0.0).max(0.0);
@@ -849,7 +962,10 @@ async fn handle_remux(
         // Pull through local loopback Turbo prefetcher so ffmpeg benefits from
         // 2x-6x parallel Range workers, DoH DNS, HTTP proxy, and injected headers.
         (
-            format!("{}/stream/{}/direct", state.base_url, session_id),
+            format!(
+                "{}/stream/{}/direct{}",
+                state.internal_base_url, session_id, state.internal_query_suffix
+            ),
             None,
             HashMap::new(),
         )
@@ -881,6 +997,9 @@ async fn handle_stats(
     let Some(session) = state.streams.get(&session_id).map(|s| s.clone()) else {
         return error_response(StatusCode::NOT_FOUND, "Unknown stream session");
     };
+    if let Err(reason) = validate_upstream_url(&session.url, state.block_private_ips).await {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
 
     let doh_str = state.current_doh().as_str();
     let snapshot: StreamStatsSnapshot = if session.is_hls {
@@ -976,6 +1095,9 @@ async fn handle_subtitle(
     let Some(sub) = state.subtitles.get(&sub_id).map(|s| s.clone()) else {
         return error_response(StatusCode::NOT_FOUND, "Unknown subtitle ID");
     };
+    if let Err(reason) = validate_upstream_url(&sub.url, state.block_private_ips).await {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
 
     let req_headers = build_upstream_headers(&sub.headers, None, None);
     let client = state.http_client();
@@ -1017,6 +1139,9 @@ async fn handle_image(
     let Some(target_url) = query.u.as_deref().and_then(decode_target_url) else {
         return error_response(StatusCode::BAD_REQUEST, "Missing or invalid 'u' query param");
     };
+    if let Err(reason) = validate_upstream_url(&target_url, state.block_private_ips).await {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
     let referer = query.r.as_deref().and_then(decode_target_url);
 
     let req_headers = build_upstream_headers(&HashMap::new(), referer.as_deref(), None);
@@ -1115,14 +1240,114 @@ fn is_hls_url(url: &str) -> bool {
     }
 }
 
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_non_public_v4(v4),
+        IpAddr::V6(v6) => is_non_public_v6(v6),
+    }
+}
+
+fn is_non_public_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        // CGNAT 100.64.0.0/10
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        // Benchmark 198.18.0.0/15
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        // Reserved 240.0.0.0/4
+        || o[0] >= 240
+}
+
+fn is_non_public_v6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_non_public_v4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        // Unique local fc00::/7
+        || (seg0 & 0xfe00) == 0xfc00
+        // Link-local fe80::/10
+        || (seg0 & 0xffc0) == 0xfe80
+}
+
+fn is_blocked_url_sync(url: &Url) -> bool {
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return true;
+    }
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let lc = host.trim_end_matches('.').to_ascii_lowercase();
+    if lc == "localhost"
+        || lc.ends_with(".localhost")
+        || lc.ends_with(".local")
+        || lc.ends_with(".internal")
+        || lc == "metadata.google.internal"
+    {
+        return true;
+    }
+    if let Ok(ip) = lc.trim_matches(['[', ']']).parse::<IpAddr>() {
+        return is_non_public_ip(ip);
+    }
+    false
+}
+
+async fn validate_upstream_url(raw: &str, block_private_ips: bool) -> Result<(), &'static str> {
+    let parsed = Url::parse(raw).map_err(|_| "Invalid URL")?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("Only http/https upstream URLs are permitted");
+    }
+    if !block_private_ips {
+        return Ok(());
+    }
+    if is_blocked_url_sync(&parsed) {
+        return Err("Blocked private/loopback/metadata target URL");
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("Missing upstream host");
+    };
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+        for addr in addrs {
+            if is_non_public_ip(addr.ip()) {
+                return Err("Blocked upstream host resolving to private/internal IP");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn build_proxy_client(
     custom_user_agent: Option<&str>,
     http_proxy_url: Option<&str>,
     allow_insecure_ssl: bool,
     doh: DohProvider,
+    block_private_ips: bool,
 ) -> Result<reqwest::Client> {
+    let redirect_policy = if block_private_ips {
+        reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                return attempt.error("Too many redirects");
+            }
+            if is_blocked_url_sync(attempt.url()) {
+                return attempt.error("Blocked redirect to private/internal address");
+            }
+            attempt.follow()
+        })
+    } else {
+        reqwest::redirect::Policy::limited(10)
+    };
+
     let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(10))
+        .redirect(redirect_policy)
         .tcp_nodelay(true)
         .pool_max_idle_per_host(32)
         .connect_timeout(std::time::Duration::from_secs(15));
@@ -1154,4 +1379,28 @@ fn build_proxy_client(
     builder
         .build()
         .context("Failed to build reqwest client for cs-proxy")
+}
+
+#[cfg(test)]
+mod ssrf_tests {
+    use super::*;
+
+    #[test]
+    fn blocks_private_loopback_and_metadata_urls() {
+        for blocked in [
+            "http://127.0.0.1/admin",
+            "http://169.254.169.254/opc/v2/instance/",
+            "http://10.0.0.1/",
+            "http://192.168.1.1/",
+            "http://172.16.0.1/",
+            "http://[::1]/",
+            "http://localhost:8090/",
+            "file:///etc/passwd",
+        ] {
+            let u = Url::parse(blocked).unwrap();
+            assert!(is_blocked_url_sync(&u), "expected blocked: {blocked}");
+        }
+        let ok = Url::parse("https://example.com/video.m3u8").unwrap();
+        assert!(!is_blocked_url_sync(&ok));
+    }
 }

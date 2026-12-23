@@ -60,6 +60,19 @@ impl AppPaths {
         Ok(paths)
     }
 
+    /// Resolve directories anchored at an explicit data directory (e.g. `CS_DATA_DIR` for web/Docker deployments).
+    pub fn from_data_dir(data_dir: PathBuf) -> Result<Self> {
+        let paths = Self {
+            plugins_dir: data_dir.join("plugins"),
+            dex_cache_dir: data_dir.join("dex-cache"),
+            downloads_dir: data_dir.join("downloads"),
+            db_path: data_dir.join("cloudstream.db"),
+            data_dir,
+        };
+        paths.ensure_dirs()?;
+        Ok(paths)
+    }
+
     /// Create all required directories if they do not exist.
     pub fn ensure_dirs(&self) -> Result<()> {
         fs::create_dir_all(&self.data_dir)

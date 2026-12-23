@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertCircle, CheckCircle2, Info, Lock, X } from 'lucide-react';
+import * as api from './api/tauri';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingGuideModal } from './components/OnboardingGuideModal';
 import { Sidebar } from './components/Sidebar';
@@ -172,8 +173,117 @@ function AppShell() {
   );
 }
 
+function AuthGate({ children }: { children: React.ReactNode }) {
+  const [checked, setChecked] = useState(() => api.isTauriEnv());
+  const [authenticated, setAuthenticated] = useState(() => api.isTauriEnv());
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (api.isTauriEnv()) return;
+    let active = true;
+    api
+      .getAuthStatus()
+      .then((status) => {
+        if (!active) return;
+        setAuthenticated(!status.authRequired || status.authenticated);
+        setChecked(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setAuthenticated(true);
+        setChecked(true);
+      });
+
+    const onAuthRequired = () => {
+      api.resetWebEventStream();
+      setAuthenticated(false);
+      setChecked(true);
+    };
+    window.addEventListener('cs-auth-required', onAuthRequired);
+    return () => {
+      active = false;
+      window.removeEventListener('cs-auth-required', onAuthRequired);
+    };
+  }, []);
+
+  if (!checked) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg-stage)] text-sm text-[var(--text-muted)]">
+        Connecting to CloudStream Web...
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    const onSubmit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!password.trim() || submitting) return;
+      setSubmitting(true);
+      setError(null);
+      try {
+        await api.loginWithPassword(password);
+        setPassword('');
+        setAuthenticated(true);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Login failed');
+      } finally {
+        setSubmitting(false);
+      }
+    };
+
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg-stage)] p-6 text-[var(--text-primary)]">
+        <form
+          onSubmit={onSubmit}
+          className="w-full max-w-sm rounded-3xl border border-white/10 bg-[var(--bg-surface)] p-7 shadow-2xl"
+        >
+          <div className="mb-5 flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent-brand)]/15 text-[var(--accent-brand)]">
+              <Lock className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold tracking-tight">CloudStream Web</h1>
+              <p className="text-xs text-[var(--text-muted)]">
+                Enter your server password to continue
+              </p>
+            </div>
+          </div>
+
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Server password"
+            autoFocus
+            className="mb-3 w-full rounded-xl border border-white/10 bg-[var(--bg-control)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-brand)]"
+          />
+
+          {error && (
+            <div className="mb-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={submitting || !password.trim()}
+            className="w-full rounded-xl bg-[var(--accent-brand)] px-4 py-2.5 text-sm font-semibold text-black transition hover:brightness-110 disabled:opacity-50"
+          >
+            {submitting ? 'Signing in...' : 'Sign In'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  return <>{children}</>;
+}
+
 export function App() {
   useEffect(() => {
+    if (!api.isTauriEnv()) return;
     const onContextMenu = (e: MouseEvent) => {
       e.preventDefault();
     };
@@ -200,11 +310,13 @@ export function App() {
 
   return (
     <ErrorBoundary>
-      <AppProvider>
-        <WatchTogetherProvider>
-          <AppShell />
-        </WatchTogetherProvider>
-      </AppProvider>
+      <AuthGate>
+        <AppProvider>
+          <WatchTogetherProvider>
+            <AppShell />
+          </WatchTogetherProvider>
+        </AppProvider>
+      </AuthGate>
     </ErrorBoundary>
   );
 }

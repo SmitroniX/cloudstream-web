@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import {
   AlertTriangle,
   Captions,
@@ -200,9 +199,8 @@ export function StreamExtractorModal({
     };
 
     const run = async () => {
-      if (api.isTauriEnv()) {
-        try {
-          const fn = await listen<StreamLinkFoundEvent>(
+      try {
+        const fn = await api.listenBackendEvent<StreamLinkFoundEvent>(
             'stream-link-found',
             (event) => {
               if (!active) return;
@@ -250,7 +248,6 @@ export function StreamExtractorModal({
         } catch {
           // ignore listener setup errors
         }
-      }
 
       if (!active) return;
       linksPromise = api.getStreamLinks(apiName, episodeData, streamId);

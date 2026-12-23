@@ -4,6 +4,7 @@ members = [
     "crates/cs-core",
     "crates/cs-proxy",
     "crates/cs-bridge",
+    "crates/cs-web",
     "src-tauri",
 ]
 

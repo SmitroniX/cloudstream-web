@@ -7,7 +7,6 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import * as api from '../api/tauri';
 import {
   DEFAULT_APP_SETTINGS,
@@ -627,14 +626,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
   }, [openRepoPreview, refreshLibrary, refreshRuntimeAndProviders, refreshWatchHistory]);
 
-  // Listen to Tauri events ("runtime-status", "plugins-loaded", and "deep-link-repo")
+  // Listen to backend events ("runtime-status", "plugins-loaded", "deep-link-repo", "stream-link-found")
   useEffect(() => {
-    if (!api.isTauriEnv()) return;
-
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
-    listen<RuntimeBootState>('runtime-status', (event) => {
+    api.listenBackendEvent<RuntimeBootState>('runtime-status', (event) => {
       if (disposed) return;
       const payload = event.payload;
       if (payload && typeof payload.phase === 'string') {
@@ -655,7 +652,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {});
 
-    listen<ProviderInfo[]>('plugins-loaded', (event) => {
+    api.listenBackendEvent<ProviderInfo[]>('plugins-loaded', (event) => {
       if (disposed) return;
       const provs = Array.isArray(event.payload) ? event.payload : [];
       const prevActive = activeProviderRef.current;
@@ -681,7 +678,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {});
 
-    listen<string>('deep-link-repo', (event) => {
+    api.listenBackendEvent<string>('deep-link-repo', (event) => {
       if (disposed) return;
       if (typeof event.payload === 'string' && event.payload.trim()) {
         openRepoPreview(event.payload);
@@ -693,7 +690,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {});
 
-    listen<StreamLinkFoundEvent>('stream-link-found', (event) => {
+    api.listenBackendEvent<StreamLinkFoundEvent>('stream-link-found', (event) => {
       if (disposed) return;
       const payload = event.payload;
       if (!payload || typeof payload.streamId !== 'string') return;

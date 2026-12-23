@@ -1,0 +1,17 @@
+[Unit]
+Description=CloudStream Web (Axum + JVM .cs3 Extension Runtime)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/cloudstream-web
+EnvironmentFile=/opt/cloudstream-web/.env
+ExecStart=/opt/cloudstream-web/cloudstream-web
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

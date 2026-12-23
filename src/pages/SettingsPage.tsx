@@ -418,7 +418,18 @@ export function SettingsPage() {
 
   const handleExportBackup = async () => {
     if (!api.isTauriEnv()) {
-      notify('Backup export requires the Tauri desktop shell.', 'info');
+      setBackupBusy('export');
+      try {
+        const bundle = await api.exportBackupWeb();
+        notify(
+          `Exported ${bundle.repos.length} repos, ${bundle.library.length} library items`,
+          'success',
+        );
+      } catch (err) {
+        notify(extractErrorMessage(err), 'error');
+      } finally {
+        setBackupBusy(null);
+      }
       return;
     }
     try {
@@ -443,7 +454,34 @@ export function SettingsPage() {
 
   const handleImportBackup = async () => {
     if (!api.isTauriEnv()) {
-      notify('Backup import requires the Tauri desktop shell.', 'info');
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        setBackupBusy('import');
+        try {
+          const bundle = await api.importBackupWeb(file);
+          const freshSettings = await api.getSettings();
+          setDraft(freshSettings);
+          await Promise.all([
+            updateSettings(freshSettings).catch(() => {}),
+            refreshLibrary(),
+            refreshWatchHistory(),
+            refreshRuntimeAndProviders(),
+          ]);
+          notify(
+            `Imported ${bundle.repos.length} repos and ${bundle.library.length} library items`,
+            'success',
+          );
+        } catch (err) {
+          notify(extractErrorMessage(err), 'error');
+        } finally {
+          setBackupBusy(null);
+        }
+      };
+      input.click();
       return;
     }
     try {

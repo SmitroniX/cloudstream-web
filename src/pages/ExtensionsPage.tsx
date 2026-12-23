@@ -325,7 +325,25 @@ export function ExtensionsPage() {
 
   const handleImportLocal = async () => {
     if (!api.isTauriEnv()) {
-      notify('Local file picker is available inside the Tauri desktop app.', 'info');
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.cs3,.jar';
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        const prevNames = new Set(providers.map((p) => p.name));
+        setBusyPluginId('local-import');
+        try {
+          const plugin = await api.uploadLocalCs3File(file);
+          notify(`Imported ${plugin.name} — ready on Home`, 'success');
+          await syncProvidersAfterChange(prevNames, true);
+        } catch (err) {
+          notify(extractErrorMessage(err), 'error');
+        } finally {
+          setBusyPluginId(null);
+        }
+      };
+      input.click();
       return;
     }
     try {
