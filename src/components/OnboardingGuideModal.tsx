@@ -204,10 +204,10 @@ export function OnboardingGuideModal() {
       .listInstalledPlugins()
       .then((list) => {
         if (cancelled) return;
+        setInstalledNames(
+          new Set(list.map((p) => p.internalName.toLowerCase())),
+        );
         if (list.length > 0) {
-          setInstalledNames(
-            new Set(list.map((p) => p.internalName.toLowerCase())),
-          );
           try {
             localStorage.setItem(ONBOARDING_DONE_KEY, '1');
           } catch {
@@ -216,18 +216,10 @@ export function OnboardingGuideModal() {
           void updateSettings({ ...settings, hasCompletedOnboarding: true }).catch(
             () => {},
           );
-          return;
         }
-        setIsReplay(false);
-        setStep(0);
-        setOpen(true);
+        // Only open setup wizard explicitly from Guide & Help (avoid intrusive modal popups on first load).
       })
-      .catch(() => {
-        if (cancelled) return;
-        setIsReplay(false);
-        setStep(0);
-        setOpen(true);
-      });
+      .catch(() => {});
 
     return () => {
       cancelled = true;

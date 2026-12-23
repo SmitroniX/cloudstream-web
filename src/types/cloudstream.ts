@@ -345,7 +345,7 @@ export interface AppSettings {
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  theme: 'system',
+  theme: 'dark',
   startupTab: 'home',
   preferredLanguage: 'en',
   preferredLanguages: ['en'],
@@ -402,7 +402,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   javaPath: null,
   jvmMaxHeapMb: 512,
   hasCompletedOnboarding: false,
-  uiLayout: 'bento',
+  uiLayout: 'serivia',
   autoCheckUpdates: true,
   skippedUpdateVersion: null,
 };

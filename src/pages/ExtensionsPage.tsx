@@ -504,36 +504,38 @@ export function ExtensionsPage() {
   }, [repoPlugins, searchTerm, langFilter, tvTypeFilter]);
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-5 space-y-7">
+    <div className="h-full overflow-y-auto px-6 py-5 space-y-6">
       {/* Header & Primary Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
         <div>
-          <h1 className="text-xl font-bold text-white">Extensions & Repositories</h1>
+          <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+            Extensions &amp; Repositories
+          </h1>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            Install repositories (<code className="text-[var(--accent-brand)]">cloudstreamrepo://</code>) and{' '}
-            <code className="text-[var(--accent-brand)]">.cs3</code> extensions to browse and stream content.
+            Manage <code className="text-[var(--text-primary)]">cloudstreamrepo://</code> feeds and{' '}
+            <code className="text-[var(--text-primary)]">.cs3</code> plugins.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={busyPluginId === 'local-import'}
             onClick={handleImportLocal}
-            className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-control)] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[var(--bg-control-hover)]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-control)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-control-hover)]"
           >
             {busyPluginId === 'local-import' ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <FilePlus className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
             )}
-            Import Local .cs3
+            Import .cs3
           </button>
           <button
             type="button"
             disabled={checkingUpdates || installed.length === 0}
             onClick={handleCheckUpdates}
-            className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-control)] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[var(--bg-control-hover)] disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-control)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-control-hover)] disabled:opacity-45"
           >
             {checkingUpdates ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -546,7 +548,7 @@ export function ExtensionsPage() {
       </div>
 
       {/* Collapsible JVM .cs3 Runtime Diagnostics Drawer */}
-      <section className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[var(--bg-sidebar)]">
+      <section className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)]">
         <button
           type="button"
           onClick={() => {

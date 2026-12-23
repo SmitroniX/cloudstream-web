@@ -12,7 +12,6 @@ import {
   Puzzle,
   RefreshCw,
   RotateCcw,
-  Sparkles,
   Star,
 } from 'lucide-react';
 import * as api from '../api/tauri';
@@ -152,30 +151,41 @@ function HeroMetaPills({
   showRatings,
   surface = 'overlay',
 }: HeroMetaPillsProps) {
-  const pillClass =
-    surface === 'card'
-      ? 'rounded-full bg-[var(--bg-control)] px-3 py-1 text-[11px] font-medium text-[var(--text-primary)]'
-      : 'rounded-full bg-black/50 px-3 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md ring-1 ring-white/10';
+  const parts: Array<string> = [];
+  if (item.tvType) parts.push(item.tvType);
+  if (item.year) parts.push(String(item.year));
+  if (showQualityBadges && item.quality) parts.push(item.quality);
 
-  const dubClass =
+  const textClass =
     surface === 'card'
-      ? 'rounded-full bg-[var(--accent-brand-soft)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-brand)]'
-      : 'rounded-full bg-black/50 px-3 py-1 text-[11px] font-semibold text-[var(--accent-brand)] backdrop-blur-md ring-1 ring-white/10';
+      ? 'text-[var(--text-secondary)]'
+      : 'text-white/75';
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {item.tvType && <span className={pillClass}>{item.tvType}</span>}
-      {item.year && <span className={pillClass}>{item.year}</span>}
-      {showQualityBadges && item.quality && (
-        <span className={pillClass}>{item.quality}</span>
-      )}
+    <div className={`flex flex-wrap items-center gap-2 font-mono text-[11px] tracking-wider uppercase ${textClass}`}>
+      {parts.map((part, i) => (
+        <span key={`${part}-${i}`} className="inline-flex items-center gap-2">
+          {i > 0 && <span className="opacity-40">/</span>}
+          <span>{part}</span>
+        </span>
+      ))}
       {showRatings && item.rating != null && item.rating > 0 && (
-        <span className={`inline-flex items-center gap-1 font-semibold ${pillClass}`}>
-          <Star className="h-3 w-3 fill-[#F5B82E] text-[#F5B82E]" />
-          {item.rating.toFixed(1)}
+        <span className="inline-flex items-center gap-1.5">
+          {parts.length > 0 && <span className="opacity-40">/</span>}
+          <Star className="h-3 w-3 fill-[var(--accent-brand)] text-[var(--accent-brand)]" />
+          <span className={surface === 'card' ? 'text-[var(--text-primary)]' : 'text-white'}>
+            {item.rating.toFixed(1)}
+          </span>
         </span>
       )}
-      {item.dubStatus && <span className={dubClass}>{item.dubStatus}</span>}
+      {item.dubStatus && (
+        <span className="inline-flex items-center gap-2 text-[var(--accent-brand)]">
+          {(parts.length > 0 || (showRatings && item.rating != null && item.rating > 0)) && (
+            <span className="text-white/30">/</span>
+          )}
+          <span>{item.dubStatus}</span>
+        </span>
+      )}
     </div>
   );
 }
@@ -243,7 +253,7 @@ function HeroEditorialArtwork({
         type="button"
         onClick={onSelect}
         title={`Open ${item.name}`}
-        className="group/poster relative block aspect-[2/3] h-[200px] shrink-0 overflow-hidden rounded-2xl border border-white/25 bg-black/50 shadow-[0_18px_45px_rgba(0,0,0,0.7)] transition-transform duration-300 hover:scale-[1.03] sm:h-[245px] lg:h-[285px]"
+        className="group/poster relative block aspect-[2/3] h-[196px] shrink-0 overflow-hidden rounded-lg border border-white/15 bg-black/60 transition-transform duration-200 hover:scale-[1.02] sm:h-[236px] lg:h-[272px]"
       >
         {!resolved || failed ? (
           <div className="flex h-full w-full items-center justify-center bg-[#181c24] text-white/40">
@@ -754,36 +764,36 @@ export function HomePage() {
         </section>
       ) : (
         <section className="flex items-center gap-3.5">
-          <div className="skeleton-shimmer h-[300px] min-w-0 flex-1 rounded-3xl border border-white/[0.06] sm:h-[330px] lg:h-[360px]" />
+          <div className="skeleton-shimmer h-[290px] min-w-0 flex-1 rounded-xl border border-[var(--border-hairline)] sm:h-[320px] lg:h-[348px]" />
           {uiLayout === 'serivia' && (
-            <div className="hidden w-[190px] shrink-0 items-center gap-3 md:flex lg:w-[250px]">
-              <div className="skeleton-shimmer h-[265px] w-[135px] shrink-0 rounded-3xl lg:h-[310px] lg:w-[175px]" />
-              <div className="skeleton-shimmer h-[225px] min-w-[44px] flex-1 rounded-3xl opacity-70 lg:h-[265px]" />
+            <div className="hidden w-[180px] shrink-0 items-center gap-3 md:flex lg:w-[232px]">
+              <div className="skeleton-shimmer h-[260px] w-[132px] shrink-0 rounded-xl lg:h-[300px] lg:w-[168px]" />
+              <div className="skeleton-shimmer h-[220px] min-w-[40px] flex-1 rounded-xl opacity-60 lg:h-[256px]" />
             </div>
           )}
         </section>
       )}
 
-      {/* Shimmer Category Pills */}
+      {/* Shimmer Category Tabs */}
       <div className="flex items-center gap-2 overflow-hidden">
         {Array.from({ length: 7 }).map((_, idx) => (
           <div
             key={`boot-pill-${idx}`}
-            className="skeleton-shimmer h-9 shrink-0 rounded-full"
-            style={{ width: `${idx === 0 ? 58 : 74 + (idx % 3) * 20}px` }}
+            className="skeleton-shimmer h-8 shrink-0 rounded-md"
+            style={{ width: `${idx === 0 ? 52 : 68 + (idx % 3) * 18}px` }}
           />
         ))}
       </div>
 
       {/* Shimmer Media Cards Grid */}
-      <div className="space-y-4">
-        <div className="skeleton-shimmer h-5 w-44 rounded-lg" />
+      <div className="space-y-3.5">
+        <div className="skeleton-shimmer h-4 w-36 rounded" />
         <div className={`grid gap-4 ${gridColsClass}`}>
           {Array.from({ length: 12 }).map((_, idx) => (
-            <div key={`boot-card-${idx}`} className="space-y-2.5">
-              <div className="skeleton-shimmer aspect-[2/3] w-full rounded-2xl border border-white/[0.05]" />
-              <div className="skeleton-shimmer h-3.5 w-4/5 rounded-md" />
-              <div className="skeleton-shimmer h-2.5 w-1/2 rounded-md" />
+            <div key={`boot-card-${idx}`} className="space-y-2">
+              <div className="skeleton-shimmer aspect-[2/3] w-full rounded-md border border-[var(--border-hairline)]" />
+              <div className="skeleton-shimmer h-3.5 w-4/5 rounded" />
+              <div className="skeleton-shimmer h-2.5 w-1/2 rounded" />
             </div>
           ))}
         </div>
@@ -804,37 +814,38 @@ export function HomePage() {
     if (runtimeBootState.phase === 'error') {
       return (
         <div className="flex h-full items-center justify-center p-6">
-          <div className="w-full max-w-lg rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] p-8 text-center shadow-2xl">
-            <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
-              <AlertTriangle className="h-7 w-7" />
+          <div className="w-full max-w-md rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-6">
+            <div className="flex items-center gap-2 font-mono text-[11px] font-medium tracking-wider text-red-400 uppercase">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              <span>Runtime Error</span>
             </div>
-            <h1 className="text-xl font-bold tracking-tight text-white">
-              Startup Interrupted
+            <h1 className="mt-2.5 text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+              Extension runtime did not start
             </h1>
-            <p className="mt-2.5 text-sm leading-relaxed text-[var(--text-secondary)]">
-              {extractErrorMessage(runtimeBootState.message)} Your library and settings are safe.
+            <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+              {extractErrorMessage(runtimeBootState.message)} Your library and settings are intact.
             </p>
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-5 flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 disabled={retryingStartup}
                 onClick={handleRetryStartup}
-                className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-6 py-2.5 text-sm font-semibold text-[#14171C] shadow-lg transition-colors hover:bg-[var(--accent-brand-hover)] disabled:opacity-60"
+                className="inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--pill-active-bg)] px-4 text-xs font-semibold text-[var(--pill-active-text)] transition-opacity hover:opacity-90 disabled:opacity-50"
               >
                 {retryingStartup ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <RotateCcw className="h-4 w-4" />
+                  <RotateCcw className="h-3.5 w-3.5" />
                 )}
                 Retry Startup
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('extensions')}
-                className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-control)] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--bg-control-hover)]"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-control)] px-3.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-control-hover)]"
               >
-                Open Diagnostics
-                <ArrowRight className="h-4 w-4" />
+                Diagnostics
+                <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
@@ -844,24 +855,26 @@ export function HomePage() {
 
     return (
       <div className="flex h-full items-center justify-center p-6">
-        <div className="w-full max-w-lg rounded-3xl border border-white/[0.08] bg-[var(--bg-sidebar)] p-8 text-center shadow-2xl">
-          <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
-            <Puzzle className="h-7 w-7" />
+        <div className="w-full max-w-md rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-6">
+          <div className="flex items-center gap-2 font-mono text-[11px] font-medium tracking-wider text-[var(--accent-brand)] uppercase">
+            <Puzzle className="h-3.5 w-3.5" />
+            <span>No Extensions Loaded</span>
           </div>
-          <h1 className="text-xl font-bold tracking-tight text-white">
-            Welcome to CloudStream
+          <h1 className="mt-2.5 text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+            Install a provider to start browsing
           </h1>
-          <p className="mt-2.5 text-sm leading-relaxed text-[var(--text-secondary)]">
-            Install your first streaming extensions to start browsing movies, series, and anime. A community repository is already pre-loaded for one-click setup.
+          <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+            Add extensions from the pre-loaded repository or upload a local{' '}
+            <code className="text-[var(--text-primary)]">.cs3</code> plugin to populate the catalog.
           </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+          <div className="mt-5 flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => setActiveTab('extensions')}
-              className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-6 py-2.5 text-sm font-semibold text-[#14171C] shadow-lg transition-colors hover:bg-[var(--accent-brand-hover)]"
+              className="inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--pill-active-bg)] px-4 text-xs font-semibold text-[var(--pill-active-text)] transition-opacity hover:opacity-90"
             >
-              Install Extensions
-              <ArrowRight className="h-4 w-4" />
+              Browse Extensions
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -901,7 +914,7 @@ export function HomePage() {
   ) => (
     <div
       onPointerDown={() => setHeroPressed(true)}
-      className={`keep-dark-overlay relative ${heightClass} min-w-0 flex-1 overflow-hidden rounded-3xl bg-[#0B0E14] shadow-2xl ring-1 ring-white/15`}
+      className={`keep-dark-overlay relative ${heightClass} min-w-0 flex-1 overflow-hidden rounded-xl border border-white/[0.09] bg-[#0a0a0c]`}
     >
       {/* Smooth cross-fading slides */}
       {heroSlides.map((slide, idx) => {
@@ -917,10 +930,10 @@ export function HomePage() {
           <div
             key={`${slide.url}-${idx}`}
             aria-hidden={!isActive}
-            className={`absolute inset-0 transition-all duration-500 ease-out ${
+            className={`absolute inset-0 transition-opacity duration-400 ease-out ${
               isActive
-                ? 'z-10 translate-x-0 opacity-100 pointer-events-auto'
-                : 'z-0 scale-[1.015] opacity-0 pointer-events-none'
+                ? 'z-10 opacity-100 pointer-events-auto'
+                : 'z-0 opacity-0 pointer-events-none'
             }`}
           >
             {/* Ambient blurred backdrop (for portrait posters) or crisp landscape backdrop */}
@@ -931,14 +944,14 @@ export function HomePage() {
               onDetectOrientation={handleHeroOrientation}
             />
 
-            {/* Crisp editorial scrims for guaranteed dark/light-theme text legibility */}
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0B0E14]/92 via-[#0B0E14]/65 to-[#0B0E14]/20" />
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0E14]/85 via-transparent to-[#0B0E14]/30" />
+            {/* Editorial scrims */}
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0a0a0c]/95 via-[#0a0a0c]/70 to-[#0a0a0c]/20" />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0a0a0c]/90 via-transparent to-[#0a0a0c]/25" />
 
             {/* Foreground editorial layout */}
-            <div className="relative z-10 flex h-full items-center justify-between gap-4 px-14 py-5 sm:gap-6">
+            <div className="relative z-10 flex h-full items-center justify-between gap-4 px-12 py-6 sm:gap-6">
               <div className="flex h-full min-w-0 flex-1 flex-col justify-between gap-3">
-                <div className={showDotsInside ? 'pr-24' : ''}>
+                <div className={showDotsInside ? 'pr-20' : ''}>
                   <HeroMetaPills
                     item={slide}
                     showQualityBadges={settings.showQualityBadges}
@@ -946,7 +959,7 @@ export function HomePage() {
                   />
                 </div>
 
-                <div className="space-y-3">
+                <div className="space-y-3.5">
                   <button
                     type="button"
                     onClick={() =>
@@ -954,32 +967,28 @@ export function HomePage() {
                     }
                     className="group block max-w-xl text-left"
                   >
-                    <h1 className="line-clamp-2 text-xl font-bold leading-tight tracking-tight text-white drop-shadow transition-colors group-hover:text-[var(--accent-brand)] sm:text-2xl lg:text-[28px]">
+                    <h1 className="line-clamp-2 text-2xl font-bold leading-tight tracking-tight text-white transition-colors group-hover:text-[var(--accent-brand)] sm:text-[28px] lg:text-[32px]">
                       {slide.name}
                     </h1>
-                    <p className="mt-1 flex items-center gap-2 text-xs text-white/75">
-                      <span>{slide.apiName}</span>
-                      <span>•</span>
-                      <span className="underline-offset-2 group-hover:underline">
-                        View details &amp; episodes
-                      </span>
+                    <p className="mt-1.5 font-mono text-[11px] text-white/65">
+                      {slide.apiName}
                     </p>
                   </button>
 
-                  <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       disabled={heroBusy}
                       onClick={() => handleHeroPlay(slide)}
                       title="Play Now"
-                      className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-brand)] px-5 py-2.5 text-xs font-semibold text-[#14171C] shadow-lg transition-all hover:scale-[1.02] hover:bg-[var(--accent-brand-hover)] disabled:opacity-60"
+                      className="inline-flex h-9 items-center gap-2 rounded-lg bg-white px-4 text-xs font-semibold text-[#09090b] transition-opacity hover:opacity-90 disabled:opacity-60"
                     >
                       {heroBusy ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
-                        <Play className="h-4 w-4 fill-current" />
+                        <Play className="h-3.5 w-3.5 fill-current" />
                       )}
-                      <span>Play Now</span>
+                      <span>Play</span>
                     </button>
 
                     <button
@@ -987,7 +996,7 @@ export function HomePage() {
                       onClick={() =>
                         openMediaDetails(slide.apiName, slide.url, slide)
                       }
-                      className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-black/50 px-4 py-2.5 text-xs font-medium text-white backdrop-blur-md transition-colors hover:bg-black/75"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/15 bg-black/50 px-3.5 text-xs font-medium text-white transition-colors hover:bg-black/75"
                     >
                       <span>Details</span>
                       <ArrowRight className="h-3.5 w-3.5" />
@@ -998,17 +1007,22 @@ export function HomePage() {
                       onClick={() => toggleLibraryBookmark(slide)}
                       title={
                         isSlideBookmarked
-                          ? 'Remove from Favorites'
-                          : 'Save to Favorites'
+                          ? 'Remove from Library'
+                          : 'Save to Library'
                       }
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full backdrop-blur-md transition-all hover:scale-105 ${
+                      aria-label={
                         isSlideBookmarked
-                          ? 'bg-[var(--accent-brand)] text-[#14171C]'
-                          : 'border border-white/25 bg-black/50 text-white hover:bg-black/75'
+                          ? 'Remove from Library'
+                          : 'Save to Library'
+                      }
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                        isSlideBookmarked
+                          ? 'border-[var(--accent-brand)]/50 bg-[var(--accent-brand)]/15 text-[var(--accent-brand)]'
+                          : 'border-white/15 bg-black/50 text-white/90 hover:bg-black/75'
                       }`}
                     >
                       <Heart
-                        className={`h-4 w-4 ${
+                        className={`h-3.5 w-3.5 ${
                           isSlideBookmarked ? 'fill-current' : ''
                         }`}
                       />
@@ -1033,19 +1047,19 @@ export function HomePage() {
         );
       })}
 
-      {/* Indicator dots pill (top-right inside hero) */}
+      {/* Minimal indicator bars */}
       {showDotsInside && heroSlides.length > 1 && (
-        <div className="absolute right-5 top-4 z-20 flex items-center gap-1.5 rounded-full bg-black/55 px-2.5 py-1.5 backdrop-blur-md ring-1 ring-white/15">
+        <div className="absolute right-4 top-4 z-20 flex items-center gap-1.5">
           {heroSlides.map((slide, idx) => (
             <button
               key={`dot-${slide.url}-${idx}`}
               type="button"
               aria-label={`Show spotlight ${idx + 1}`}
               onClick={() => setHeroIndex(idx)}
-              className={`h-1.5 rounded-full transition-all ${
+              className={`h-1 rounded-sm transition-all ${
                 idx === heroIndex
-                  ? 'w-4 bg-white'
-                  : 'w-1.5 bg-white/40 hover:bg-white/75'
+                  ? 'w-5 bg-white'
+                  : 'w-2 bg-white/30 hover:bg-white/60'
               }`}
             />
           ))}
@@ -1063,7 +1077,7 @@ export function HomePage() {
             }}
             aria-label="Previous slide"
             title="Previous slide"
-            className="absolute left-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/80"
+            className="absolute left-3 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg border border-white/15 bg-black/60 text-white/90 transition-colors hover:bg-black/85"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
@@ -1075,7 +1089,7 @@ export function HomePage() {
             }}
             aria-label="Next slide"
             title="Next slide"
-            className="absolute right-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/80"
+            className="absolute right-3 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg border border-white/15 bg-black/60 text-white/90 transition-colors hover:bg-black/85"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
@@ -1086,12 +1100,12 @@ export function HomePage() {
 
   const renderCategoryBar = (centered = false) => (
     <div
-      className={`flex items-center gap-3 ${
+      className={`flex items-center gap-3 border-b border-[var(--border-hairline)] pb-2.5 ${
         centered ? 'justify-center' : ''
       }`}
     >
       <div
-        className={`no-scrollbar flex items-center gap-2 overflow-x-auto py-0.5 ${
+        className={`no-scrollbar flex items-center gap-1 overflow-x-auto ${
           centered ? 'max-w-full justify-center' : 'flex-1'
         }`}
       >
@@ -1102,10 +1116,10 @@ export function HomePage() {
               key={cat}
               type="button"
               onClick={() => setSelectedCategory(cat)}
-              className={`shrink-0 rounded-full px-4 py-2 text-[13px] transition-all ${
+              className={`shrink-0 rounded-md px-3 py-1.5 text-[12px] transition-colors ${
                 active
-                  ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)] shadow-sm'
-                  : 'bg-[var(--bg-control)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
+                  ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)]'
+                  : 'font-medium text-[var(--text-secondary)] hover:bg-white/[0.05] hover:text-[var(--text-primary)]'
               }`}
             >
               {cat}
@@ -1118,11 +1132,11 @@ export function HomePage() {
         type="button"
         disabled={loading || refreshingManual}
         onClick={handleManualRefresh}
-        title="Refresh home feed"
-        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--bg-control)] px-3.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white disabled:opacity-50"
+        title="Refresh feed"
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-control)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
       >
         <RefreshCw
-          className={`h-3.5 w-3.5 ${
+          className={`h-3 w-3 ${
             loading || refreshingManual ? 'animate-spin text-[var(--accent-brand)]' : ''
           }`}
         />
@@ -1169,18 +1183,15 @@ export function HomePage() {
     const useGrid = uiLayout === 'dock';
 
     return (
-      <section className="space-y-3.5">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-[var(--accent-brand)]" />
-            <h2 className="text-base font-bold tracking-tight text-white">
-              Recommended For You
-            </h2>
-          </div>
-          <span className="text-xs text-[var(--text-secondary)]">
+      <section className="space-y-3">
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+            Recommended
+          </h2>
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">
             {watchHistory.length > 0 || library.length > 0
-              ? 'Based on your watch history & favorites'
-              : `Top picks from ${activeProvider}`}
+              ? 'From your watch history'
+              : activeProvider}
           </span>
         </div>
 
@@ -1245,7 +1256,7 @@ export function HomePage() {
                   type="button"
                   onClick={() => setHeroIndex((heroIndex + 1) % heroSlides.length)}
                   title={`Next: ${peekOne.name}`}
-                  className="keep-dark-overlay group relative h-[265px] w-[135px] shrink-0 overflow-hidden rounded-3xl bg-[var(--bg-card)] shadow-xl ring-1 ring-white/[0.08] transition-all duration-300 hover:scale-[1.02] hover:ring-white/25 lg:h-[310px] lg:w-[175px]"
+                  className="keep-dark-overlay group relative h-[265px] w-[135px] shrink-0 overflow-hidden rounded-xl border border-white/[0.08] bg-[var(--bg-card)] transition-colors duration-200 hover:border-white/25 lg:h-[310px] lg:w-[175px]"
                 >
                   <ProxiedImage
                     src={peekOne.posterUrl}
@@ -1254,10 +1265,10 @@ export function HomePage() {
                       peekOne.posterHeaders?.referer
                     }
                     alt={peekOne.name}
-                    className="h-full w-full object-cover opacity-80 transition-opacity group-hover:opacity-100"
+                    className="h-full w-full object-cover opacity-75 transition-opacity group-hover:opacity-100"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/20" />
-                  <span className="absolute right-3 bottom-3 left-3 truncate text-left text-xs font-semibold text-white/90">
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20" />
+                  <span className="absolute right-2.5 bottom-2.5 left-2.5 truncate text-left text-[11px] font-medium text-white/90">
                     {peekOne.name}
                   </span>
                 </button>
@@ -1269,7 +1280,7 @@ export function HomePage() {
                       setHeroIndex((heroIndex + 2) % heroSlides.length)
                     }
                     title={`Preview: ${peekTwo.name}`}
-                    className="keep-dark-overlay group relative h-[225px] min-w-[44px] flex-1 overflow-hidden rounded-3xl bg-[var(--bg-card)] opacity-65 shadow-lg ring-1 ring-white/[0.06] transition-all duration-300 hover:opacity-95 lg:h-[265px]"
+                    className="keep-dark-overlay group relative h-[225px] min-w-[44px] flex-1 overflow-hidden rounded-xl border border-white/[0.06] bg-[var(--bg-card)] opacity-55 transition-opacity duration-200 hover:opacity-90 lg:h-[265px]"
                   >
                     <ProxiedImage
                       src={peekTwo.posterUrl}

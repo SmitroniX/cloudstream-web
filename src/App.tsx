@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Info, Lock, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, Info, X } from 'lucide-react';
 import * as api from './api/tauri';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingGuideModal } from './components/OnboardingGuideModal';
@@ -25,30 +25,35 @@ function ToastOverlay() {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed right-5 bottom-5 z-50 flex max-w-sm flex-col gap-2">
+    <div
+      role="region"
+      aria-label="Notifications"
+      className="pointer-events-none fixed right-5 bottom-5 z-50 flex max-w-sm flex-col gap-2"
+    >
       {toasts.map((t) => (
         <div
           key={t.id}
-          className={`pointer-events-auto flex items-center gap-2.5 rounded-2xl border px-4 py-2.5 text-xs font-medium shadow-2xl backdrop-blur-md ${
+          className={`pointer-events-auto flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
             t.tone === 'error'
-              ? 'border-red-500/30 bg-[#1B1216]/95 text-red-200'
+              ? 'border-red-500/25 bg-[#191113] text-red-200'
               : t.tone === 'success'
-              ? 'border-emerald-500/30 bg-[#111A16]/95 text-emerald-200'
-              : 'border-white/10 bg-[var(--bg-control)]/95 text-white'
+              ? 'border-emerald-500/25 bg-[#101815] text-emerald-200'
+              : 'border-white/10 bg-[var(--bg-elevated)] text-[var(--text-primary)]'
           }`}
         >
           {t.tone === 'error' ? (
-            <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />
           ) : t.tone === 'success' ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
           ) : (
-            <Info className="h-4 w-4 shrink-0 text-[var(--accent-brand)]" />
+            <Info className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
           )}
-          <span className="flex-1">{t.message}</span>
+          <span className="flex-1 leading-snug">{t.message}</span>
           <button
             type="button"
+            aria-label="Dismiss notification"
             onClick={() => dismissToast(t.id)}
-            className="rounded p-0.5 opacity-60 hover:opacity-100"
+            className="rounded p-0.5 text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -210,13 +215,18 @@ function AuthGate({ children }: { children: React.ReactNode }) {
 
   if (!checked) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg-stage)] text-sm text-[var(--text-muted)]">
-        Connecting to CloudStream Web...
+      <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg-stage)]">
+        <span className="font-mono text-xs tracking-wider text-[var(--text-muted)] uppercase">
+          Connecting...
+        </span>
       </div>
     );
   }
 
   if (!authenticated) {
+    const hostLabel =
+      typeof window !== 'undefined' ? window.location.host : 'self-hosted';
+
     const onSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
       if (!password.trim() || submitting) return;
@@ -227,53 +237,78 @@ function AuthGate({ children }: { children: React.ReactNode }) {
         setPassword('');
         setAuthenticated(true);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Login failed');
+        setError(err instanceof Error ? err.message : 'Invalid password');
       } finally {
         setSubmitting(false);
       }
     };
 
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg-stage)] p-6 text-[var(--text-primary)]">
-        <form
-          onSubmit={onSubmit}
-          className="w-full max-w-sm rounded-3xl border border-white/10 bg-[var(--bg-surface)] p-7 shadow-2xl"
-        >
-          <div className="mb-5 flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent-brand)]/15 text-[var(--accent-brand)]">
-              <Lock className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold tracking-tight">CloudStream Web</h1>
-              <p className="text-xs text-[var(--text-muted)]">
-                Enter your server password to continue
-              </p>
-            </div>
+      <div className="flex h-screen w-screen flex-col bg-[var(--bg-stage)] text-[var(--text-primary)]">
+        <header className="flex h-14 items-center justify-between border-b border-[var(--border-hairline)] px-6">
+          <div className="flex items-center gap-2.5">
+            <span className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
+              CloudStream
+            </span>
+            <span className="rounded border border-white/10 px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wider text-[var(--text-secondary)] uppercase">
+              Web
+            </span>
           </div>
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">
+            {hostLabel}
+          </span>
+        </header>
 
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Server password"
-            autoFocus
-            className="mb-3 w-full rounded-xl border border-white/10 bg-[var(--bg-control)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-brand)]"
-          />
-
-          {error && (
-            <div className="mb-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-              {error}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={submitting || !password.trim()}
-            className="w-full rounded-xl bg-[var(--accent-brand)] px-4 py-2.5 text-sm font-semibold text-black transition hover:brightness-110 disabled:opacity-50"
+        <main className="flex flex-1 items-center justify-center px-6">
+          <form
+            onSubmit={onSubmit}
+            className="w-full max-w-[360px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-6"
           >
-            {submitting ? 'Signing in...' : 'Sign In'}
-          </button>
-        </form>
+            <h1 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+              Sign in
+            </h1>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+              Private instance. Enter the server password to unlock extensions and playback.
+            </p>
+
+            <div className="mt-5 space-y-1.5">
+              <label
+                htmlFor="cs-login-password"
+                className="block font-mono text-[11px] font-medium tracking-wider text-[var(--text-secondary)] uppercase"
+              >
+                Password
+              </label>
+              <input
+                id="cs-login-password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••••••••••"
+                autoComplete="current-password"
+                autoFocus
+                className="h-10 w-full rounded-lg border border-white/10 bg-[var(--bg-stage)] px-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-white/30 focus:outline-none"
+              />
+            </div>
+
+            {error && (
+              <div
+                role="alert"
+                className="mt-3 rounded-lg border border-red-500/25 bg-red-500/[0.08] px-3 py-2 text-xs text-red-300"
+              >
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting || !password.trim()}
+              className="mt-4 flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[var(--pill-active-bg)] px-4 text-xs font-semibold text-[var(--pill-active-text)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <span>{submitting ? 'Verifying...' : 'Continue'}</span>
+              {!submitting && <ArrowRight className="h-3.5 w-3.5" />}
+            </button>
+          </form>
+        </main>
       </div>
     );
   }

@@ -13,6 +13,7 @@ import {
   PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
+  Play,
   Puzzle,
   Search,
   Settings,
@@ -26,8 +27,8 @@ import { useWatchTogether } from '../context/WatchTogetherContext';
 import type { NavTab, UiLayout } from '../types/cloudstream';
 
 const TOP_NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
-  { id: 'home', label: 'Home', icon: Home },
-  { id: 'library', label: 'Favorites', icon: Heart },
+  { id: 'home', label: 'Browse', icon: Home },
+  { id: 'library', label: 'Library', icon: Heart },
   { id: 'search', label: 'Search', icon: Search },
   { id: 'watch_together', label: 'Party', icon: Users },
   { id: 'extensions', label: 'Extensions', icon: Puzzle },
@@ -37,10 +38,10 @@ const TOP_NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
 ];
 
 const LAYOUT_OPTIONS: Array<{ id: UiLayout; label: string; desc: string }> = [
-  { id: 'serivia', label: 'Classic Cinema', desc: 'Sidebar + peeking hero' },
-  { id: 'topbar', label: 'Streamline Top-Nav', desc: 'Top nav + widescreen shelves' },
-  { id: 'dock', label: 'Floating Dock', desc: 'Icon rail + split hero grid' },
-  { id: 'bento', label: 'Editorial Bento', desc: 'Top nav + 2/3 hero & up-next' },
+  { id: 'serivia', label: 'Sidebar', desc: 'Left rail + editorial hero' },
+  { id: 'topbar', label: 'Top Bar', desc: 'Horizontal nav + shelves' },
+  { id: 'dock', label: 'Icon Rail', desc: 'Compact icon rail + grid' },
+  { id: 'bento', label: 'Split Hero', desc: 'Top nav + split spotlight' },
 ];
 
 export function TopBar() {
@@ -114,7 +115,7 @@ export function TopBar() {
   const showBackButton = canGoBack && !(activeTab === 'home' && !selectedMedia);
   const activeProvObj = providers.find((p) => p.name === activeProvider);
   const currentLayoutObj =
-    LAYOUT_OPTIONS.find((opt) => opt.id === uiLayout) ?? LAYOUT_OPTIONS[3];
+    LAYOUT_OPTIONS.find((opt) => opt.id === uiLayout) ?? LAYOUT_OPTIONS[0];
   const themeLabel =
     settings.theme === 'light'
       ? 'Light'
@@ -126,26 +127,20 @@ export function TopBar() {
       : 'System';
 
   return (
-    <header className="flex h-[70px] shrink-0 items-center justify-between gap-3 bg-[var(--bg-stage)] px-6">
-      {/* Left: Brand (top-nav modes) or Sidebar Toggle (serivia) + Back + Provider Pill */}
+    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-stage)] px-5">
+      {/* Left: Toggle / Brand + Back + Provider Selector */}
       <div className="flex shrink-0 items-center gap-2">
         {isTopNavMode ? (
           <button
             type="button"
             onClick={() => setActiveTab('home')}
-            title="CloudStream Desktop"
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--accent-brand)] transition-transform hover:scale-105"
+            title="CloudStream"
+            className="flex h-8 items-center gap-2 rounded-lg px-1.5 text-sm font-semibold tracking-tight text-[var(--text-primary)]"
           >
-            <svg viewBox="0 0 28 24" className="h-5 w-5" fill="currentColor">
-              <rect x="2" y="2" width="11" height="20" rx="3.2" />
-              <circle cx="5.2" cy="6.2" r="1.1" fill="#14171C" />
-              <circle cx="5.2" cy="12" r="1.1" fill="#14171C" />
-              <circle cx="5.2" cy="17.8" r="1.1" fill="#14171C" />
-              <circle cx="9.8" cy="6.2" r="1.1" fill="#14171C" />
-              <circle cx="9.8" cy="17.8" r="1.1" fill="#14171C" />
-              <rect x="15" y="4.5" width="11" height="15" rx="3" opacity="0.92" />
-              <polygon points="18.8,9.2 23.2,12 18.8,14.8" fill="#14171C" />
-            </svg>
+            <span className="flex h-6 w-6 items-center justify-center rounded-md border border-white/15 bg-white/[0.06] text-[var(--accent-brand)]">
+              <Play className="h-3 w-3 fill-current pl-0.5" />
+            </span>
+            <span className="hidden sm:inline">CloudStream</span>
           </button>
         ) : uiLayout === 'serivia' ? (
           <button
@@ -153,13 +148,13 @@ export function TopBar() {
             onClick={cycleSidebarMode}
             title={
               sidebarMode === 'expanded'
-                ? 'Shrink sidebar'
+                ? 'Compact sidebar'
                 : sidebarMode === 'compact'
                 ? 'Hide sidebar'
                 : 'Show sidebar'
             }
-            aria-label="Toggle sidebar size"
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
+            aria-label="Toggle sidebar"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
           >
             {sidebarMode === 'expanded' ? (
               <PanelLeftClose className="h-4 w-4" />
@@ -177,7 +172,7 @@ export function TopBar() {
             onClick={goBack}
             title="Back (Alt+Left)"
             aria-label="Go back"
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
@@ -188,33 +183,39 @@ export function TopBar() {
             type="button"
             onClick={() => setProviderMenuOpen((o) => !o)}
             aria-label="Active Provider"
-            className="flex h-10 items-center gap-2.5 rounded-full bg-[var(--bg-control)] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--bg-control-hover)]"
+            aria-expanded={providerMenuOpen}
+            className="flex h-8 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-control)] px-3 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-control-hover)]"
           >
             <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                activeProvObj ? 'bg-emerald-400' : 'bg-[var(--text-muted)]'
+              }`}
+            />
+            <span
               className={`truncate ${
-                isTopNavMode ? 'max-w-[110px] xl:max-w-[140px]' : 'max-w-[160px]'
+                isTopNavMode ? 'max-w-[100px] xl:max-w-[130px]' : 'max-w-[160px]'
               }`}
             >
               {activeProvObj
                 ? activeProvObj.name
                 : providers.length === 0
-                ? 'No providers'
+                ? 'No provider'
                 : 'Select provider'}
             </span>
             {activeProvObj?.lang && !isTopNavMode && (
-              <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--text-secondary)]">
+              <span className="font-mono text-[10px] uppercase text-[var(--text-muted)]">
                 {activeProvObj.lang}
               </span>
             )}
             <ChevronDown
-              className={`h-3.5 w-3.5 text-[var(--text-secondary)] transition-transform ${
+              className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform ${
                 providerMenuOpen ? 'rotate-180' : ''
               }`}
             />
           </button>
 
           {providerMenuOpen && (
-            <div className="absolute left-0 top-12 z-40 max-h-80 w-64 overflow-y-auto rounded-2xl border border-white/10 bg-[var(--bg-control)] p-1.5 shadow-2xl backdrop-blur-md">
+            <div className="absolute left-0 top-10 z-40 max-h-80 w-64 overflow-y-auto rounded-xl border border-white/10 bg-[var(--bg-elevated)] p-1 shadow-xl">
               {providers.length === 0 ? (
                 <button
                   type="button"
@@ -223,9 +224,9 @@ export function TopBar() {
                     closeMediaDetails();
                     setActiveTab('extensions');
                   }}
-                  className="w-full rounded-xl px-3 py-2.5 text-left text-xs text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-white"
+                  className="w-full rounded-lg px-3 py-2 text-left text-xs text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
                 >
-                  No providers loaded — open Extensions
+                  No extensions installed — open Extensions
                 </button>
               ) : (
                 providers.map((p) => {
@@ -239,15 +240,15 @@ export function TopBar() {
                         closeMediaDetails();
                         setProviderMenuOpen(false);
                       }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs transition-colors ${
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
                         selected
-                          ? 'bg-white/[0.12] font-semibold text-white'
-                          : 'text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-white'
+                          ? 'bg-white/[0.08] font-medium text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-white/[0.05] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       <div className="min-w-0">
                         <p className="truncate">{p.name}</p>
-                        <p className="text-[10px] text-[var(--text-muted)]">
+                        <p className="font-mono text-[10px] text-[var(--text-muted)]">
                           {p.lang.toUpperCase()} · {p.supportedTypes.slice(0, 2).join(', ')}
                         </p>
                       </div>
@@ -263,27 +264,25 @@ export function TopBar() {
         </div>
       </div>
 
-      {/* Inline Top-Nav Pills (Streamline Top-Nav & Editorial Bento) */}
+      {/* Inline Top-Nav Tabs (Top Bar & Split Hero layouts only) */}
       {isTopNavMode && (
         <nav
           aria-label="Primary navigation"
-          className="no-scrollbar flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-full border border-white/[0.06] bg-[var(--bg-control)]/70 p-1"
+          className="no-scrollbar flex min-w-0 items-center gap-0.5 overflow-x-auto"
         >
-          {TOP_NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+          {TOP_NAV_ITEMS.map(({ id, label }) => {
             const isActive = activeTab === id && !selectedMedia;
             return (
               <button
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                title={label}
-                className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-[12px] transition-all ${
+                className={`relative flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[12px] transition-colors ${
                   isActive
-                    ? 'bg-[var(--pill-active-bg)] font-semibold text-[var(--pill-active-text)] shadow-sm'
-                    : 'font-medium text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-white'
+                    ? 'bg-white/[0.08] font-medium text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-white/[0.04] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5 shrink-0" />
                 <span>{label}</span>
                 {id === 'watch_together' && partyConnected && (
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
@@ -294,22 +293,23 @@ export function TopBar() {
         </nav>
       )}
 
-      {/* Search Pill */}
+      {/* Search Input */}
       <form
         onSubmit={handleSubmit}
         className={`relative ${
-          isTopNavMode ? 'w-40 shrink-0 lg:w-48 xl:w-56' : 'flex-1 max-w-xl'
+          isTopNavMode ? 'w-44 shrink-0 lg:w-52' : 'flex-1 max-w-md'
         }`}
       >
-        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
         <input
           ref={inputRef}
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={isTopNavMode ? 'Search...' : 'Movies, series, shows...'}
-          className={`h-10 w-full rounded-full bg-[var(--bg-control)] pl-10 text-[13px] text-white placeholder:text-[var(--text-muted)] transition-colors focus:bg-[var(--bg-control-hover)] focus:outline-none focus:ring-1 focus:ring-white/20 ${
-            isTopNavMode ? 'pr-10' : 'pr-24'
+          placeholder={isTopNavMode ? 'Search...' : 'Search titles, series, anime...'}
+          aria-label="Search titles"
+          className={`h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-control)] pl-8.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-white/25 focus:bg-[var(--bg-control-hover)] focus:outline-none ${
+            isTopNavMode ? 'pr-8' : 'pr-20'
           }`}
         />
         {draft ? (
@@ -320,16 +320,17 @@ export function TopBar() {
               inputRef.current?.focus();
             }}
             title="Clear search"
-            className={`absolute top-1/2 -translate-y-1/2 rounded-full p-1 text-[var(--text-secondary)] hover:text-white ${
-              isTopNavMode ? 'right-8' : 'right-12'
+            aria-label="Clear search"
+            className={`absolute top-1/2 -translate-y-1/2 rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] ${
+              isTopNavMode ? 'right-7' : 'right-9'
             }`}
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3 w-3" />
           </button>
         ) : (
           !isTopNavMode && (
-            <kbd className="pointer-events-none absolute right-12 top-1/2 -translate-y-1/2 hidden rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] sm:inline-block">
-              Ctrl+K
+            <kbd className="pointer-events-none absolute right-9 top-1/2 hidden -translate-y-1/2 rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[9px] text-[var(--text-muted)] sm:inline-block">
+              ⌘K
             </kbd>
           )
         )}
@@ -344,35 +345,36 @@ export function TopBar() {
               setActiveTab('search');
             }
           }}
-          title="Search & Filters"
-          className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-white/[0.08] hover:text-white"
+          title="Search filters"
+          aria-label="Open search filters"
+          className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
         >
           <SlidersHorizontal className="h-3.5 w-3.5" />
         </button>
       </form>
 
-      {/* Right: Quick Layout Switcher + Theme Switcher */}
-      <div className="flex shrink-0 items-center gap-2">
+      {/* Right: Layout & Theme Controls */}
+      <div className="flex shrink-0 items-center gap-1.5">
         <div ref={layoutMenuRef} className="relative">
           <button
             type="button"
             onClick={() => setLayoutMenuOpen((o) => !o)}
             title={`Layout: ${currentLayoutObj.label}`}
-            aria-label="Switch UI layout"
+            aria-label="Switch layout"
             aria-expanded={layoutMenuOpen}
-            className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+            className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
               layoutMenuOpen
-                ? 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] ring-1 ring-[var(--accent-brand)]/40'
-                : 'bg-[var(--bg-control)] text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-white'
+                ? 'border-white/25 bg-[var(--bg-control-hover)] text-[var(--text-primary)]'
+                : 'border-[var(--border-hairline)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <LayoutGrid className="h-4 w-4" />
+            <LayoutGrid className="h-3.5 w-3.5" />
           </button>
 
           {layoutMenuOpen && (
-            <div className="absolute right-0 top-12 z-50 w-64 rounded-2xl border border-white/10 bg-[var(--bg-control)] p-1.5 shadow-2xl backdrop-blur-md">
-              <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Interface Layout
+            <div className="absolute right-0 top-10 z-50 w-56 rounded-xl border border-white/10 bg-[var(--bg-elevated)] p-1 shadow-xl">
+              <div className="px-2.5 py-1.5 font-mono text-[10px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
+                Layout
               </div>
               {LAYOUT_OPTIONS.map((opt) => {
                 const selected = opt.id === uiLayout;
@@ -384,14 +386,14 @@ export function TopBar() {
                       setUiLayout(opt.id);
                       setLayoutMenuOpen(false);
                     }}
-                    className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left transition-colors ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
                       selected
-                        ? 'bg-white/[0.12] text-white'
-                        : 'text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-white'
+                        ? 'bg-white/[0.08] text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:bg-white/[0.05] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold">{opt.label}</p>
+                      <p className="truncate text-xs font-medium">{opt.label}</p>
                       <p className="truncate text-[10px] text-[var(--text-muted)]">
                         {opt.desc}
                       </p>
@@ -409,18 +411,17 @@ export function TopBar() {
         <button
           type="button"
           onClick={cycleThemeMode}
-          title={`Theme: ${themeLabel} (click to switch)`}
-          aria-label="Switch theme"
-          className="flex h-10 items-center gap-2 rounded-full bg-[var(--bg-control)] px-3.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-white"
+          title={`Theme: ${themeLabel}`}
+          aria-label={`Theme: ${themeLabel}`}
+          className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-control)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
         >
           {settings.theme === 'light' ? (
-            <Sun className="h-4 w-4 text-[var(--accent-brand)]" />
-          ) : settings.theme === 'system' ? (
-            <Monitor className="h-4 w-4 text-[var(--accent-brand)]" />
+            <Sun className="h-3.5 w-3.5" />
+          ) : themeLabel === 'Dark' ? (
+            <Moon className="h-3.5 w-3.5" />
           ) : (
-            <Moon className="h-4 w-4 text-[var(--accent-brand)]" />
+            <Monitor className="h-3.5 w-3.5" />
           )}
-          <span className="hidden sm:inline">{themeLabel}</span>
         </button>
       </div>
     </header>
